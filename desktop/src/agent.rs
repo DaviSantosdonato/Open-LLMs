@@ -35,20 +35,22 @@ pub fn chat_history(messages: &[Message]) -> Vec<ChatMsg> {
             Role::Tool => ("user", format!("Resultado dos comandos:\n{}", m.content)),
             Role::Note => continue,
         };
-        if content.trim().is_empty() && m.images.is_empty() {
+        // a imagem que a IA criou fica so na conversa: o texto ja diz o que e
+        let pics: &[String] = if m.role == Role::User { &m.images } else { &[] };
+        if content.trim().is_empty() && pics.is_empty() {
             continue;
         }
         match msgs.last_mut() {
             Some(last) if last.role == role => {
                 last.text.push_str("\n\n");
                 last.text.push_str(&content);
-                last.images.extend(m.images.iter().cloned());
+                last.images.extend(pics.iter().cloned());
                 // juntas podem passar do limite do motor: ficam as mais novas
                 let extra = last.images.len().saturating_sub(images::MAX);
                 last.images.drain(..extra);
             }
             _ => msgs.push(ChatMsg {
-                images: m.images.clone(),
+                images: pics.to_vec(),
                 ..ChatMsg::new(role, content)
             }),
         }

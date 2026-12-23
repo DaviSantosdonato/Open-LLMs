@@ -29,9 +29,13 @@ pub fn store(path: &Path) -> Result<String, String> {
     if size > MAX_BYTES {
         return Err(format!("passa de {} MB", MAX_BYTES >> 20));
     }
-    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+    store_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// O mesmo, com o arquivo ja na memoria.
+pub fn store_bytes(raw: &[u8]) -> Result<String, String> {
     let broken = |_| "a imagem está quebrada ou não é PNG nem JPG".to_string();
-    let reader = ImageReader::new(std::io::Cursor::new(&raw))
+    let reader = ImageReader::new(std::io::Cursor::new(raw))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
@@ -51,7 +55,7 @@ pub fn store(path: &Path) -> Result<String, String> {
         );
     }
     img.apply_orientation(turn);
-    let hash = Sha256::digest(&raw);
+    let hash = Sha256::digest(raw);
     let name: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
     let name = format!("{name}.png");
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
@@ -72,6 +76,17 @@ pub fn data_url(name: &str) -> Option<String> {
 pub fn thumb(name: &str) -> Option<image::RgbaImage> {
     let img = image::open(dir().join(name)).ok()?;
     Some(img.thumbnail(480, 480).to_rgba8())
+}
+
+/// A imagem guardada, inteira.
+pub fn full(name: &str) -> Option<image::RgbaImage> {
+    Some(image::open(dir().join(name)).ok()?.to_rgba8())
+}
+
+pub fn copy_to(name: &str, to: &Path) -> Result<(), String> {
+    std::fs::copy(dir().join(name), to)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub fn remove(name: &str) {

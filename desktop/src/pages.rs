@@ -789,6 +789,18 @@ impl App {
                 "https://github.com/pion/opus",
             ),
             part(
+                "stable-diffusion.cpp e TAESD",
+                "O motor que cria imagens",
+                "MIT",
+                "https://github.com/leejet/stable-diffusion.cpp",
+            ),
+            part(
+                "DreamShaper 8 LCM",
+                "A IA que cria imagens",
+                "CreativeML OpenRAIL-M",
+                "https://huggingface.co/Lykon/dreamshaper-8-lcm",
+            ),
+            part(
                 "Pocket TTS, da Kyutai",
                 "A voz que lê as respostas",
                 "CC BY 4.0",

@@ -458,6 +458,8 @@ pub mod ic {
     pub const CLOSE: char = '\u{E8BB}';
     pub const COPY: char = '\u{E8C8}';
     pub const SPEAKER: char = '\u{E767}';
+    pub const IMAGE: char = '\u{E8B9}';
+    pub const DOWNLOAD: char = '\u{E896}';
     pub const STOP: char = '\u{E71A}';
     pub const CHECK: char = '\u{E73E}';
     pub const CANCEL: char = '\u{E711}';
@@ -507,6 +509,8 @@ pub mod ic {
     pub const CLOSE: char = '\u{E4F6}';
     pub const COPY: char = '\u{E1CA}';
     pub const SPEAKER: char = '\u{E44A}';
+    pub const IMAGE: char = '\u{E2CA}';
+    pub const DOWNLOAD: char = '\u{E20C}';
     pub const STOP: char = '\u{E46C}';
     pub const CHECK: char = '\u{E182}';
     pub const CANCEL: char = '\u{E4F6}';

@@ -7,6 +7,7 @@ mod bring;
 mod coach;
 mod converter;
 mod docs;
+mod draw;
 mod engine;
 mod images;
 mod llm;

@@ -43,7 +43,7 @@ func (p *proc) Close() {
 }
 
 // startServer liga o programa e espera a IA carregar.
-func startServer(r runner.Runner, cmd *exec.Cmd, port int, log string) (*proc, error) {
+func startServer(r runner.Runner, cmd *exec.Cmd, port int, log, ready string) (*proc, error) {
 	os.MkdirAll(filepath.Join(r.Home, "logs"), 0o755)
 	logPath := filepath.Join(r.Home, "logs", log)
 	if f, err := os.Create(logPath); err == nil {
@@ -62,7 +62,7 @@ func startServer(r runner.Runner, cmd *exec.Cmd, port int, log string) (*proc, e
 			return nil, fmt.Errorf("o llama.cpp nao conseguiu abrir a IA%s (detalhes em %s)", loadError(logPath), logPath)
 		case <-time.After(200 * time.Millisecond):
 		}
-		resp, err := http.Get(p.URL() + "/health")
+		resp, err := http.Get(p.URL() + ready)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
@@ -80,15 +80,36 @@ type Helper struct{ *proc }
 
 // StartHelper liga a ajudante com estas opcoes do llama-server.
 func StartHelper(r runner.Runner, name string, args ...string) (*Helper, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := anyPort()
 	if err != nil {
 		return nil, err
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	p, err := startServer(r, r.Server(append(args, "--host", "127.0.0.1", "--port", fmt.Sprint(port))...), port, name+".log")
+	p, err := startServer(r, r.Server(append(args, "--host", "127.0.0.1", "--port", fmt.Sprint(port))...), port, name+".log", "/health")
 	if err != nil {
 		return nil, err
 	}
 	return &Helper{p}, nil
+}
+
+// StartPainter liga o stable-diffusion.cpp com esta IA de imagem.
+func StartPainter(r runner.Runner, model, vae string) (*Helper, error) {
+	port, err := anyPort()
+	if err != nil {
+		return nil, err
+	}
+	cmd := r.SDServer("-m", model, "--taesd", vae, "--listen-ip", "127.0.0.1", "--listen-port", fmt.Sprint(port))
+	p, err := startServer(r, cmd, port, "desenhar.log", "/sdcpp/v1/capabilities")
+	if err != nil {
+		return nil, err
+	}
+	return &Helper{p}, nil
+}
+
+func anyPort() (int, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
 }

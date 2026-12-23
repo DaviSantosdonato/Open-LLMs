@@ -78,6 +78,7 @@ O que dá para fazer nele:
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
 - **Anexar documentos e áudios.** O **+** (ou arrastar para a janela) também aceita PDF, Word, Excel e áudios, inclusive os do WhatsApp: o áudio vira texto na conversa. Na primeira vez que você anexa um áudio, baixa uma IA de 1 GB que ouve.
+- **Criar imagens.** No menu de modo (Código, Perguntar…), escolha **Criar imagem** e descreva o que quer, em português. A IA da conversa passa o pedido para o inglês e a DreamShaper 8 LCM desenha em 512×512; para mudar algo, peça na mensagem seguinte. Num processador de 4 núcleos levou uns 40 segundos por imagem. Na primeira vez baixa 1,8 GB. Funciona no Windows e no Linux de 64 bits (Intel e AMD). Mãos, textos e cenas com muitos detalhes costumam sair errados.
 - **Ouvir as respostas.** O botão de alto-falante, embaixo de cada resposta, lê o texto em voz alta em português. Pula códigos e lê valores, datas e horas por extenso. A voz (feminina ou masculina) se escolhe em Configurações → Aparência. Na primeira vez baixa uma IA de 220 MB.
 - **Responder com base nos seus documentos.** Em Configurações → Documentos, adicione arquivos ou uma pasta. A IA consulta os trechos certos antes de responder e mostra de onde tirou (veja [Documentos](#documentos)).
 - **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
@@ -221,6 +222,16 @@ curl http://127.0.0.1:11435/v1/audio/speech -H "Content-Type: application/json" 
 ```
 
 `voice` é `feminina` ou `masculina`, `response_format` é `wav` (padrão) ou `pcm`, e o texto vai até 20 mil letras. Não faz MP3 nem muda a velocidade. Na primeira vez baixa a Pocket TTS (220 MB). Usa só o processador.
+
+### Criar imagens
+
+`POST /v1/images/generations`, no formato da OpenAI, devolve um PNG em base64:
+
+```bash
+curl http://127.0.0.1:11435/v1/images/generations -H "Content-Type: application/json" -d '{"prompt": "um farol numa noite de tempestade", "open_llms": {"ia": "qwen3-4b"}}'
+```
+
+`size` é `512x512` (padrão), `768x512` ou `512x768`; `seed` repete a mesma imagem; é uma imagem por pedido. `open_llms.ia` é a IA que passa o pedido para o inglês; sem ela, usa a que já estiver ligada, ou manda o texto como veio. `POST /v1/desenhar` recebe o mesmo pedido e responde em linhas de JSON, com o andamento. Pedidos de nudez e sexo são recusados por um filtro de palavras.
 
 ## Comandos
 
@@ -387,6 +398,6 @@ Testes: `go test ./...`. O app de janela compila com o [Rust](https://rustup.rs)
 
 ## Licença
 
-Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT). A voz é a [Pocket TTS](https://huggingface.co/kyutai/pocket-tts), da Kyutai (CC BY 4.0), convertida para GGUF pela [EryriLabs](https://huggingface.co/EryriLabs/pocket-tts-GGUF), com vozes doadas ao [Unmute Voice Donation Project](https://unmute.sh/voice-donation) (CC0).
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT). A voz é a [Pocket TTS](https://huggingface.co/kyutai/pocket-tts), da Kyutai (CC BY 4.0), convertida para GGUF pela [EryriLabs](https://huggingface.co/EryriLabs/pocket-tts-GGUF), com vozes doadas ao [Unmute Voice Donation Project](https://unmute.sh/voice-donation) (CC0). As imagens usam o [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT), a DreamShaper 8 LCM (CreativeML OpenRAIL-M, que [proíbe alguns usos](https://huggingface.co/spaces/CompVis/stable-diffusion-license)) e a TAESD (MIT).
 
 Parte do **Open World — your universe, open source**.

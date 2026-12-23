@@ -329,6 +329,46 @@ pub fn speak(
     Err("o motor parou no meio".into())
 }
 
+/// Pede ao motor para criar uma imagem. Devolve o PNG e o pedido em ingles;
+/// on recebe o andamento e, se devolver false, para.
+pub fn draw(
+    base: &str,
+    body: &serde_json::Value,
+    mut on: impl FnMut(String, u64, u64) -> bool,
+) -> Result<(Vec<u8>, String), String> {
+    use base64::Engine as _;
+    use std::io::BufRead;
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(900))
+        .build()
+        .post(&format!("{base}/desenhar"))
+        .send_json(body);
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if let Some(b) = v["imagem"].as_str() {
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(b)
+                .map_err(|e| e.to_string())?;
+            return Ok((png, v["pedido"].as_str().unwrap_or_default().into()));
+        }
+        let (n, all) = (&v["feito"], &v["total"]);
+        if !on(
+            v["status"].as_str().unwrap_or("Desenhando").into(),
+            n.as_u64().unwrap_or(0),
+            all.as_u64().unwrap_or(0),
+        ) {
+            return Err("Você parou a criação da imagem.".into());
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
 /// Pede ao motor para ler um documento ou um audio deste PC. Devolve o texto e
 /// se era audio; on recebe o andamento.
 pub fn read_file(

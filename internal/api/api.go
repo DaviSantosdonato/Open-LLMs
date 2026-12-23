@@ -57,6 +57,7 @@ type Server struct {
 	Embed EmbedFunc // calcula os vetores dos textos (trocado nos testes)
 	Hear  HearFunc  // escreve o que uma gravacao diz (trocado nos testes)
 	Say   SayFunc   // fala um pedaco de texto (trocado nos testes)
+	Draw  DrawFunc  // cria uma imagem (trocado nos testes)
 	help  helpers
 	lib   library
 }
@@ -73,6 +74,7 @@ func New(r runner.Runner, info sys.Info, version string) *Server {
 	s.Embed = s.embed
 	s.Hear = s.hear
 	s.Say = s.say
+	s.Draw = s.draw
 	return s
 }
 
@@ -135,6 +137,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/ler", s.readFile)
 	mux.HandleFunc("POST /v1/falar", s.speakLines)
 	mux.HandleFunc("POST /v1/audio/speech", s.speech)
+	mux.HandleFunc("POST /v1/images/generations", s.images)
+	mux.HandleFunc("POST /v1/desenhar", s.drawLines)
 	mux.HandleFunc("GET /v1/documentos", s.listDocs)
 	mux.HandleFunc("POST /v1/documentos", s.addDocs)
 	mux.HandleFunc("DELETE /v1/documentos/{id}", s.dropDoc)

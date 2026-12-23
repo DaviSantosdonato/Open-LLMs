@@ -58,6 +58,8 @@ pub enum Bg {
         url: String,
         result: Result<(String, String), String>,
     },
+    /// Criar imagem, nesta sessao.
+    Draw(u64, crate::draw::DrawEv),
     /// Ler em voz alta; o numero diz de qual leitura e.
     Voice(u64, crate::voice::VoiceEv),
     Engine(EngineEvent),
@@ -175,6 +177,7 @@ enum Act {
     Copy(String),
     Save(String),
     Speak(usize, String),
+    SaveImage(String),
     Retry,
 }
 
@@ -1012,7 +1015,9 @@ impl App {
             let used = |s: &Session| s.messages.iter().any(|m| m.images.contains(&i));
             if !self.st.sessions.iter().any(used) {
                 images::remove(&i);
-                self.thumbs.borrow_mut().remove(&i);
+                let mut t = self.thumbs.borrow_mut();
+                t.remove(&i);
+                t.remove(&format!("{i}#inteira"));
             }
         }
         self.kernels.remove(&sid);
@@ -1034,6 +1039,9 @@ impl App {
 
     /// Por que os anexos nao podem ir agora ("" se podem).
     fn attachment_problem(&self) -> String {
+        if self.st.mode == AgentMode::Draw && !self.attachments.is_empty() {
+            return "Criar imagem ainda não usa anexos: descreva em palavras".into();
+        }
         if let Some(e) = self.unreadable() {
             return e;
         }
@@ -1218,11 +1226,16 @@ impl App {
             AgentMode::Plan => &pr.plan,
             AgentMode::Ask => &pr.ask,
             AgentMode::Debug => &pr.debug,
+            AgentMode::Draw => &pr.ask, // so para resumir a conversa
         };
         agent_system(base, &self.ext_prompt(sid), &self.session_dir(sid))
     }
 
     pub fn start_llm(&mut self, sid: u64, extra: Option<String>) {
+        let draw = self.st.mode == AgentMode::Draw && extra.is_none();
+        if draw && self.engine.ready {
+            return self.start_draw(sid);
+        }
         let Some(mut provider) = self.st.provider(&self.st.model_provider).cloned() else {
             self.push_note(
                 sid,
@@ -1397,7 +1410,7 @@ impl App {
         }
     }
 
-    fn next_queued(&mut self, sid: u64) {
+    pub fn next_queued(&mut self, sid: u64) {
         if let Some(q) = self.queued.get_mut(&sid) {
             if !q.is_empty() {
                 let t = q.remove(0);
@@ -1532,6 +1545,7 @@ impl App {
                 Bg::Bring(ev) => self.bring_event(ev),
                 Bg::Read(path, ev) => self.read_event(path, ev),
                 Bg::Voice(id, ev) => self.voice_event(id, ev),
+                Bg::Draw(sid, ev) => self.draw_event(sid, ev),
                 Bg::Docs(r) => self.docs_event(r),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
@@ -2590,6 +2604,7 @@ impl App {
             AgentMode::Plan => (ic::PLAN, p.high),
             AgentMode::Ask => (ic::ASK, p.ok),
             AgentMode::Debug => (ic::DEBUG, p.danger),
+            AgentMode::Draw => (ic::IMAGE, p.primary_ink),
         }
     }
 
@@ -2644,9 +2659,11 @@ impl App {
             let te = egui::TextEdit::multiline(buf)
                 .id(edit_id)
                 .hint_text(
-                    egui::RichText::new(
-                        "Escreva uma mensagem, @ para citar arquivos ou / para comandos…",
-                    )
+                    egui::RichText::new(if self.st.mode == AgentMode::Draw {
+                        "Descreva a imagem que você quer…"
+                    } else {
+                        "Escreva uma mensagem, @ para citar arquivos ou / para comandos…"
+                    })
                     .color(p.muted),
                 )
                 .font(body(15.0))
@@ -2783,6 +2800,7 @@ impl App {
                                 AgentMode::Plan => "Propõe um plano sem mexer em nada",
                                 AgentMode::Ask => "Responde perguntas",
                                 AgentMode::Debug => "Acha e corrige a causa de um problema",
+                                AgentMode::Draw => "Desenha o que você descrever",
                             };
                             if menu_item(
                                 ui,
@@ -3394,6 +3412,7 @@ impl App {
                     self.ctx.copy_text(t);
                     self.notify("Copiado");
                 }
+                Act::SaveImage(name) => self.save_image(&name),
                 Act::Speak(mi, t) => self.toggle_voice(sid, mi, t),
                 Act::Save(t) => {
                     let title = self
@@ -3418,6 +3437,29 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Uma imagem que a IA criou, no tamanho dela.
+    fn made_image(&self, ui: &mut egui::Ui, p: &Palette, name: &str, width: f32) {
+        let key = format!("{name}#inteira");
+        let mut thumbs = self.thumbs.borrow_mut();
+        let tex = thumbs.entry(key.clone()).or_insert_with(|| {
+            let im = images::full(name)?;
+            let size = [im.width() as usize, im.height() as usize];
+            let im = egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw());
+            Some(ui.ctx().load_texture(key, im, Default::default()))
+        });
+        let Some(tex) = tex else {
+            ui.label(egui::RichText::new("A imagem não está mais no disco.").color(p.muted));
+            return;
+        };
+        let s = tex.size_vec2();
+        ui.add(
+            egui::Image::new(&*tex)
+                .fit_to_exact_size(s * (width / s.x).min(1.0))
+                .corner_radius(CornerRadius::same(12)),
+        );
+        ui.add_space(6.0);
     }
 
     /// As imagens de uma mensagem, em miniatura, alinhadas a direita.
@@ -3571,6 +3613,9 @@ impl App {
                                     });
                             });
                         }
+                        for name in &m.images {
+                            self.made_image(ui, p, name, width);
+                        }
                         self.markdown(ui, p, &m.content, mi, &m.commands, &mut acts);
                         if last_live {
                             if let Some((label, done, total)) = self.live.get(&sid) {
@@ -3645,13 +3690,21 @@ impl App {
                                 {
                                     acts.push(Act::Copy(m.content.clone()));
                                 }
+                                if let Some(name) = m.images.first() {
+                                    if icon_button(ui, ic::DOWNLOAD, 24.0, 11.0, p.muted, p.hover)
+                                        .on_hover_text("Salvar a imagem")
+                                        .clicked()
+                                    {
+                                        acts.push(Act::SaveImage(name.clone()));
+                                    }
+                                }
                                 if icon_button(ui, ic::BOOKMARK, 24.0, 11.0, p.muted, p.hover)
                                     .on_hover_text("Salvar esta resposta")
                                     .clicked()
                                 {
                                     acts.push(Act::Save(m.content.clone()));
                                 }
-                                if !m.content.trim().is_empty() {
+                                if !m.content.trim().is_empty() && m.images.is_empty() {
                                     let now = speaking.as_ref().filter(|s| s.0 == mi);
                                     let (icon, tip) = if now.is_some() {
                                         (ic::STOP, "Parar de ler")

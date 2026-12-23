@@ -109,6 +109,50 @@ func asset() (string, error) {
 	return "", fmt.Errorf("sistema %s/%s ainda nao suportado", runtime.GOOS, runtime.GOARCH)
 }
 
+// Versao do stable-diffusion.cpp, que cria imagens, e o SHA-256 dos pacotes.
+const sdTag = "master-1288-addada6"
+
+var sdPkgs = map[string][2]string{
+	"windows/amd64": {"win-cpu-x64", "1b4df16a19a3ad21e327b58f4ef087cde297f7928835be262f0dde601d6bc1f9"},
+	"linux/amd64":   {"Linux-Ubuntu-24.04-x86_64", "919569945b991605dd33465ed0fad4223017cf2f2eed53d2ee2895b97a9981cd"},
+}
+
+func (r Runner) sdDir() string { return filepath.Join(r.Home, "bin", "sd-"+sdTag) }
+
+// SDServer monta o comando do programa que cria imagens.
+func (r Runner) SDServer(args ...string) *exec.Cmd {
+	cmd := exec.Command(filepath.Join(r.sdDir(), exe("sd-server")), args...)
+	cmd.Dir = r.sdDir()
+	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+r.sdDir())
+	return cmd
+}
+
+// InstallSDCtx baixa e extrai o stable-diffusion.cpp, se faltar.
+func (r Runner) InstallSDCtx(ctx context.Context, prog fetch.Progress) error {
+	if _, err := os.Stat(filepath.Join(r.sdDir(), exe("sd-server"))); err == nil {
+		return nil
+	}
+	pkg, ok := sdPkgs[runtime.GOOS+"/"+runtime.GOARCH]
+	if !ok {
+		return fmt.Errorf("criar imagens ainda nao funciona neste sistema (%s/%s)", runtime.GOOS, runtime.GOARCH)
+	}
+	name := "sd-master-" + sdTag[len(sdTag)-7:] + "-bin-" + pkg[0] + ".zip"
+	zip := filepath.Join(r.Home, name)
+	if err := fetch.DownloadSum(ctx, "https://github.com/leejet/stable-diffusion.cpp/releases/download/"+sdTag+"/"+name, zip, pkg[1], prog); err != nil {
+		return err
+	}
+	defer os.Remove(zip)
+	// extrai do lado e troca no fim: parado no meio, nao fica pela metade
+	tmp := r.sdDir() + ".novo"
+	os.RemoveAll(tmp)
+	if err := fetch.ExtractBinaries(zip, tmp, exe("sd-server")); err != nil {
+		return err
+	}
+	// nos Xeons novos, esta variante ficou varias vezes mais lenta que a outra
+	os.Remove(filepath.Join(tmp, "libggml-cpu-sapphirerapids.so"))
+	return os.Rename(tmp, r.sdDir())
+}
+
 // InstallEngine baixa e extrai o llama.cpp, se ainda nao estiver instalado.
 func (r Runner) InstallEngine(prog fetch.Progress) error {
 	return r.InstallEngineCtx(context.Background(), prog)

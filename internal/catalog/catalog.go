@@ -64,6 +64,14 @@ var Listener = Model{ID: "qwen3-asr-0.6b", Family: "Qwen", Label: "Qwen3 ASR 0.6
 // so com o processador; a Qwen3 TTS, bem maior, ficou na metade do tempo real.
 var Speaker = Model{ID: "pocket-tts-pt", Family: "Kyutai", Label: "Pocket TTS em português", Repo: "EryriLabs/pocket-tts-GGUF", File: "portuguese/pocket-tts-portuguese.gguf", Vision: "portuguese/mmproj-pocket-tts-portuguese.gguf", SizeGB: 0.16, VisionGB: 0.06, Strong: "Le textos em voz alta, em portugues."}
 
+// Painter e a IA que cria imagens: 30 s cada, em 512x512, com 4 nucleos. A
+// FLUX.2 klein 4B entende portugues, mas so no processador leva 70 a 85 s por
+// passo, uns 5 minutos por imagem. TinyVAE e a parte dela que vira os pixels.
+var (
+	Painter = Model{ID: "dreamshaper-8-lcm", Family: "Stable Diffusion", Label: "DreamShaper 8 LCM", Repo: "haven-ai-companion/dreamshaper8-lcm-gguf", File: "DreamShaper8_LCM_q8_0.gguf", SizeGB: 1.8, Strong: "Cria imagens a partir de um texto."}
+	TinyVAE = Model{ID: "taesd", Family: "Stable Diffusion", Label: "TAESD", Repo: "madebyollin/taesd", File: "diffusion_pytorch_model.safetensors", Dir: "taesd", SizeGB: 0.01}
+)
+
 func ByID(id string) (Model, bool) {
 	for _, m := range All() {
 		if m.ID == id {

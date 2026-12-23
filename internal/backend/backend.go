@@ -134,7 +134,7 @@ func freePort() int {
 // Com vision, sobe junto o arquivo de visao (que ja tem que estar baixado).
 func StartLlama(r runner.Runner, m catalog.Model, ramGB float64, vision bool) (*Llama, error) {
 	port := freePort()
-	p, err := startServer(r, r.ServerCommand(m, ramGB, port, vision), port, "llama-server.log")
+	p, err := startServer(r, r.ServerCommand(m, ramGB, port, vision), port, "llama-server.log", "/health")
 	if err != nil {
 		return nil, err
 	}

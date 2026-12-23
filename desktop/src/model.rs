@@ -26,14 +26,16 @@ pub enum AgentMode {
     Plan,
     Ask,
     Debug,
+    Draw,
 }
 
 impl AgentMode {
-    pub const ALL: [AgentMode; 4] = [
+    pub const ALL: [AgentMode; 5] = [
         AgentMode::Code,
         AgentMode::Plan,
         AgentMode::Ask,
         AgentMode::Debug,
+        AgentMode::Draw,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -41,6 +43,7 @@ impl AgentMode {
             AgentMode::Plan => "Planejar",
             AgentMode::Ask => "Perguntar",
             AgentMode::Debug => "Depurar",
+            AgentMode::Draw => "Criar imagem",
         }
     }
     pub fn next(self) -> AgentMode {
@@ -48,7 +51,8 @@ impl AgentMode {
             AgentMode::Code => AgentMode::Plan,
             AgentMode::Plan => AgentMode::Ask,
             AgentMode::Ask => AgentMode::Debug,
-            AgentMode::Debug => AgentMode::Code,
+            AgentMode::Debug => AgentMode::Draw,
+            AgentMode::Draw => AgentMode::Code,
         }
     }
     pub fn runs_commands(self) -> bool {

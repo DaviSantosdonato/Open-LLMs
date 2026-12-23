@@ -46,9 +46,30 @@ type progress func(label string, done, total int64)
 
 func quiet(string, int64, int64) {}
 
-// helper devolve o endereco da ajudante deste tipo, baixando e ligando se
-// precisar. Chame done quando terminar de usar.
+// helper devolve o endereco da ajudante deste tipo, num llama-server,
+// baixando e ligando se precisar. Chame done quando terminar de usar.
 func (s *Server) helper(ctx context.Context, kind string, m catalog.Model, prog progress, args ...string) (url string, done func(), err error) {
+	return s.keep(kind, m.ID, func() (*backend.Helper, error) {
+		step := func(label string) func(int64, int64) { return func(d, t int64) { prog(label, d, t) } }
+		if err := s.R.InstallEngineCtx(ctx, step("Instalando o llama.cpp")); err != nil {
+			return nil, err
+		}
+		if err := s.R.InstallModelCtx(ctx, m, step("Baixando "+m.Label)); err != nil {
+			return nil, err
+		}
+		if m.Sees() {
+			if err := s.R.InstallVisionCtx(ctx, m, step("Baixando "+m.Label)); err != nil {
+				return nil, err
+			}
+			args = append(args, "--mmproj", s.R.VisionPath(m), "--no-mmproj-offload")
+		}
+		prog("Ligando "+m.Label, 0, 0)
+		return backend.StartHelper(s.R, kind, append([]string{"-m", s.R.ModelPath(m), "-ngl", "0"}, args...)...)
+	})
+}
+
+// keep reaproveita a ajudante deste tipo que ja esta ligada, ou liga com start.
+func (s *Server) keep(kind, id string, start func() (*backend.Helper, error)) (url string, done func(), err error) {
 	hs := &s.help
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
@@ -56,32 +77,18 @@ func (s *Server) helper(ctx context.Context, kind string, m catalog.Model, prog 
 		return "", nil, errors.New("o motor esta fechando")
 	}
 	h := hs.on[kind]
-	if h != nil && (h.id != m.ID || !h.h.Alive()) && h.using == 0 {
+	if h != nil && (h.id != id || !h.h.Alive()) && h.using == 0 {
 		h.timer.Stop()
 		h.h.Close()
 		delete(hs.on, kind)
 		h = nil
 	}
 	if h == nil {
-		step := func(label string) func(int64, int64) { return func(d, t int64) { prog(label, d, t) } }
-		if err := s.R.InstallEngineCtx(ctx, step("Instalando o llama.cpp")); err != nil {
-			return "", nil, err
-		}
-		if err := s.R.InstallModelCtx(ctx, m, step("Baixando "+m.Label)); err != nil {
-			return "", nil, err
-		}
-		if m.Sees() {
-			if err := s.R.InstallVisionCtx(ctx, m, step("Baixando "+m.Label)); err != nil {
-				return "", nil, err
-			}
-			args = append(args, "--mmproj", s.R.VisionPath(m), "--no-mmproj-offload")
-		}
-		prog("Ligando "+m.Label, 0, 0)
-		b, err := backend.StartHelper(s.R, kind, append([]string{"-m", s.R.ModelPath(m), "-ngl", "0"}, args...)...)
+		b, err := start()
 		if err != nil {
 			return "", nil, err
 		}
-		h = &helper{id: m.ID, h: b}
+		h = &helper{id: id, h: b}
 		h.timer = time.AfterFunc(helperIdle, func() { hs.idle(kind, h) })
 		if hs.on == nil {
 			hs.on = map[string]*helper{}
@@ -128,7 +135,7 @@ func send(req *http.Request, answer any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode/100 != 2 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
 		var e struct {
 			Error struct{ Message string }
@@ -136,7 +143,7 @@ func send(req *http.Request, answer any) error {
 		if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
 			b = []byte(e.Error.Message)
 		}
-		return fmt.Errorf("o llama.cpp respondeu %d: %s", resp.StatusCode, b)
+		return fmt.Errorf("o programa da IA respondeu %d: %s", resp.StatusCode, b)
 	}
 	return json.NewDecoder(resp.Body).Decode(answer)
 }
