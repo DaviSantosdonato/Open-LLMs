@@ -117,7 +117,7 @@ Pela API: `"open_llms": {"cerebro": true}` no pedido de conversa manda o que a I
 
 ### Fazer um plugin
 
-Um plugin é uma pasta (ou um repositório Git) com um `plugin.json`, uma pasta `skills/` com uma subpasta por skill e, se quiser, servidores MCP. `${PLUGIN_DIR}` vira o caminho da pasta do plugin:
+Um plugin é uma pasta (ou um repositório Git) com um `plugin.json`, uma pasta `skills/` com uma subpasta por skill e, se quiser, servidores MCP. Plugins feitos para o Claude Code (com `.claude-plugin/plugin.json`) também abrem, mas só as skills e os servidores MCP deles: comandos, agentes e hooks não rodam aqui. `${PLUGIN_DIR}` vira o caminho da pasta do plugin:
 
 ```json
 {
