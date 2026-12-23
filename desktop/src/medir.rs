@@ -70,6 +70,12 @@ fn tarefas() -> Vec<Tarefa> {
             conferir: |d, _| python(d, &["ola.py"]).contains("Olá, mundo!"),
         },
         Tarefa {
+            nome: "pesquisa",
+            pedido: "Pesquise na internet qual é o site oficial da linguagem de programação Zig e salve só o endereço em site.txt.",
+            preparar: nada,
+            conferir: |d, _| ler(d, "site.txt").contains("ziglang.org"),
+        },
+        Tarefa {
             nome: "contar",
             pedido: "Quantas linhas tem o arquivo dados.txt? Responda com o número.",
             preparar: |d| {

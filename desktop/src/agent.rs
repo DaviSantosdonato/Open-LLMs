@@ -261,11 +261,20 @@ pub fn unfinished(mode: AgentMode, messages: &[Message]) -> Option<Message> {
     if tools.peek().is_none() && shell_block(&last.content) {
         return Some(Message::new(Role::Tool, NOT_RUN));
     }
-    let nudged = tools.any(|m| m.content.starts_with(NUDGE));
+    // o ultimo comando falhou e a IA so mostrou como consertaria
+    let failed = tools
+        .peek()
+        .is_some_and(|m| m.content.contains("[código de saída"));
+    let nudged = tools.any(|m| m.content.starts_with(NUDGE) || m.content.starts_with(ONLY_SHOWN));
+    if failed && !nudged && last.content.contains("```") {
+        return Some(Message::new(Role::Tool, ONLY_SHOWN));
+    }
     (promised && !nudged).then(|| {
         Message::new(Role::Tool, format!("{NUDGE} nada foi feito, porque faltou o bloco da ferramenta. Escreva o bloco agora ou responda ao pedido."))
     })
 }
+
+const ONLY_SHOWN: &str = "[aviso] O último comando deu erro, e você só mostrou a mudança: nenhum arquivo foi alterado. Se o pedido é consertar, leia o arquivo com `run`, grave a correção com o bloco `arquivo` e rode de novo.";
 
 const NUDGE: &str = "[aviso] Você disse que ia fazer, mas";
 
@@ -367,6 +376,18 @@ mod tests {
             .content
             .contains("`run`"));
         assert!(tool_message(&[], &m).content.contains("não foi rodado"));
+        let mut m = vec![
+            Message::new(Role::User, "conserte"),
+            Message::new(Role::Tool, "$ python a.py\nKeyError\n[código de saída 1]"),
+            Message::new(Role::Assistant, "Adicione:\n```python\nx = 1\n```"),
+        ];
+        let w = unfinished(AgentMode::Code, &m).unwrap();
+        assert!(w.content.contains("nenhum arquivo foi alterado"));
+        m.extend([w, Message::new(Role::Assistant, "```python\nx = 1\n```")]);
+        assert!(
+            unfinished(AgentMode::Code, &m).is_none(),
+            "avisa uma vez só"
+        );
         for done in ["Pronto, criei o arquivo.", "Se quiser, vou além.", ""] {
             let m = [
                 Message::new(Role::User, "x"),

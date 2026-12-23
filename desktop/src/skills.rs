@@ -32,9 +32,17 @@ pub fn parse(text: &str) -> (Option<String>, Option<String>, String) {
         if let Some(end) = rest.find("\n---") {
             let head = &rest[..end];
             body = rest[end + 4..].trim_start_matches(['-', '\r', '\n']);
-            for l in head.lines() {
+            let mut lines = head.lines().peekable();
+            while let Some(l) = lines.next() {
                 if let Some((k, v)) = l.split_once(':') {
-                    let v = v.trim().trim_matches(['"', '\'']).trim().to_string();
+                    let mut v = v.trim().trim_matches(['"', '\'']).trim().to_string();
+                    // texto em varias linhas: "description: >" e o resto recuado
+                    if v.starts_with(['>', '|']) && v.len() <= 2 {
+                        v.clear();
+                        while let Some(x) = lines.next_if(|x| x.starts_with([' ', '\t'])) {
+                            v = format!("{v} {}", x.trim()).trim().to_string();
+                        }
+                    }
                     match k.trim() {
                         "name" | "nome" if !v.is_empty() => name = Some(v),
                         "description" | "descricao" | "descrição" if !v.is_empty() => {
@@ -232,6 +240,13 @@ pub fn import(src: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descricao_em_varias_linhas() {
+        let (n, d, _) = parse("---\ndescription: >-\n  Faz isto\n  e aquilo.\nname: x\n---\ncorpo");
+        assert_eq!(n.as_deref(), Some("x"));
+        assert_eq!(d.as_deref(), Some("Faz isto e aquilo."));
+    }
 
     #[test]
     fn le_o_cabecalho_da_skill() {

@@ -5,6 +5,8 @@
 //!  "mcpServers": {"nome": {"command": "node", "args": ["${PLUGIN_DIR}/srv.js"], "env": {}}
 //!                 "outro": {"url": "https://...", "headers": {}}}}
 //! Os servidores tambem podem vir num .mcp.json ao lado, no mesmo formato.
+//! O formato do Claude Code, com o plugin.json dentro de .claude-plugin e
+//! ${CLAUDE_PLUGIN_ROOT}, tambem serve (so as skills e os servidores dele).
 use crate::mcp::ServerCfg;
 use crate::skills::{copy_dir, slug};
 use serde_json::Value;
@@ -40,7 +42,11 @@ fn servers_from(map: &Value, plugin: &str, root: &Path, out: &mut Vec<ServerCfg>
     let Some(m) = map.as_object() else {
         return;
     };
-    let fill = |s: &str| s.replace("${PLUGIN_DIR}", &root.display().to_string());
+    let fill = |s: &str| {
+        let dir = root.display().to_string();
+        s.replace("${PLUGIN_DIR}", &dir)
+            .replace("${CLAUDE_PLUGIN_ROOT}", &dir)
+    };
     for (name, v) in m {
         let mut cfg = ServerCfg::new(name, "");
         cfg.plugin = plugin.to_string();
@@ -93,7 +99,11 @@ pub fn read(root: &Path, off: &[String]) -> Plugin {
         enabled: !off.contains(&id),
         error: String::new(),
     };
-    let manifest = root.join("plugin.json");
+    let mut manifest = root.join("plugin.json");
+    if !manifest.is_file() {
+        manifest = root.join(".claude-plugin").join("plugin.json");
+    }
+    let mut files = vec![".mcp.json".to_string(), "mcp.json".to_string()];
     if manifest.is_file() {
         match std::fs::read_to_string(&manifest)
             .map_err(|e| e.to_string())
@@ -112,15 +122,20 @@ pub fn read(root: &Path, off: &[String]) -> Plugin {
                 if !sd.is_empty() && !sd.contains("..") {
                     p.skills_dir = root.join(sd);
                 }
-                if let Some(m) = v.get("mcpServers") {
-                    servers_from(m, &id, root, &mut p.servers);
+                match v.get("mcpServers") {
+                    // o nome de um arquivo da pasta com os servidores
+                    Some(Value::String(f)) if !f.contains("..") => {
+                        files.push(f.trim_start_matches("./").to_string())
+                    }
+                    Some(m) => servers_from(m, &id, root, &mut p.servers),
+                    None => {}
                 }
             }
             Err(e) => p.error = format!("O plugin.json tem um erro: {e}"),
         }
     }
-    for f in [".mcp.json", "mcp.json"] {
-        if let Ok(t) = std::fs::read_to_string(root.join(f)) {
+    for f in files {
+        if let Ok(t) = std::fs::read_to_string(root.join(&f)) {
             match serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')) {
                 Ok(v) => servers_from(v.get("mcpServers").unwrap_or(&v), &id, root, &mut p.servers),
                 Err(e) => p.error = format!("O {f} tem um erro: {e}"),
@@ -128,7 +143,15 @@ pub fn read(root: &Path, off: &[String]) -> Plugin {
         }
     }
     if p.error.is_empty() && !manifest.is_file() && p.servers.is_empty() && !p.skills_dir.is_dir() {
-        p.error = "Esta pasta não tem plugin.json, skills nem servidores MCP.".into();
+        let shop = root
+            .join(".claude-plugin")
+            .join("marketplace.json")
+            .is_file();
+        p.error = if shop {
+            "Isto é uma coleção de plugins, e não um só. Baixe ela e use Instalar de uma pasta, escolhendo a pasta do plugin que você quer.".into()
+        } else {
+            "Esta pasta não tem plugin.json, skills nem servidores MCP.".into()
+        };
     }
     p
 }
@@ -204,7 +227,11 @@ pub fn install_git(url: &str) -> Result<String, String> {
         return Err(format!("Não consegui baixar: {}", line.trim()));
     }
     let r = (|| {
-        let p = check(&tmp)?;
+        let mut p = check(&tmp)?;
+        // sem nome no plugin.json, vale o do repositorio, e nao o da pasta do download
+        if p.name == p.id {
+            p.name = last.to_string();
+        }
         let dst = dir().join(slug(&p.name));
         if dst.exists() {
             return Err(format!("O plugin {} já está instalado.", p.name));
@@ -231,6 +258,53 @@ pub fn remove(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le uma pasta de plugin de verdade: OPEN_LLMS_PLUGIN=/pasta
+    #[test]
+    #[ignore]
+    fn le_plugin_de_verdade() {
+        let root = PathBuf::from(std::env::var("OPEN_LLMS_PLUGIN").unwrap());
+        let p = read(&root, &[]);
+        eprintln!(
+            "{} {} | {} | erro: {:?}",
+            p.name, p.version, p.description, p.error
+        );
+        let mut skills = Vec::new();
+        crate::skills::scan(&p.skills_dir, "", &mut skills);
+        for s in skills {
+            eprintln!("  skill {}: {}", s.name, s.description);
+        }
+        for s in &p.servers {
+            eprintln!("  servidor {}: {} {:?}", s.name, s.command, s.args);
+        }
+    }
+
+    #[test]
+    fn plugin_do_claude_code() {
+        let root = std::env::temp_dir().join(format!("open-llms-plugin-cc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        std::fs::write(root.join(".claude-plugin/marketplace.json"), "{}").unwrap();
+        assert!(read(&root, &[]).error.contains("coleção"));
+        std::fs::write(
+            root.join(".claude-plugin/plugin.json"),
+            r#"{"name": "notas", "version": "2.0", "skills": "./skills/", "mcpServers": "./srv.json"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("srv.json"),
+            r#"{"mcpServers": {"n": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/s.js"]}}}"#,
+        )
+        .unwrap();
+        let p = read(&root, &[]);
+        assert_eq!(
+            (p.name.as_str(), p.version.as_str(), p.error.as_str()),
+            ("notas", "2.0", "")
+        );
+        let arg = &p.servers[0].args.as_ref().unwrap()[0];
+        assert_eq!(*arg, format!("{}/s.js", root.display()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn le_o_plugin_com_skills_e_servidores() {
