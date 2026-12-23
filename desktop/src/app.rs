@@ -69,6 +69,7 @@ pub enum Bg {
         result: Result<Option<String>, String>,
     },
     PluginInstalled(Result<String, String>),
+    Bring(crate::bring::BringEv),
     McpLogin {
         name: String,
         result: Result<(), String>,
@@ -137,6 +138,7 @@ pub struct TermState {
     pub input: String,
     pub cwd: PathBuf,
     pub running: bool,
+    pub stop: Arc<AtomicBool>,
     pub history: Vec<String>,
     pub hist_pos: usize,
 }
@@ -433,6 +435,9 @@ pub struct App {
     rx: Receiver<Bg>,
     pub streams: HashMap<u64, Arc<AtomicBool>>,
     pub queued: HashMap<u64, Vec<String>>,
+    /// Para parar os comandos do agente que estao rodando em cada sessao.
+    pub cmd_stop: HashMap<u64, Arc<AtomicBool>>,
+    pub bring: crate::bring::Bring,
     steps: HashMap<u64, u32>,
     compacting: HashSet<u64>,
     pub terms: HashMap<u64, TermState>,
@@ -539,6 +544,8 @@ impl App {
             rx,
             streams: HashMap::new(),
             queued: HashMap::new(),
+            cmd_stop: HashMap::new(),
+            bring: Default::default(),
             steps: HashMap::new(),
             compacting: HashSet::new(),
             terms: HashMap::new(),
@@ -1165,6 +1172,14 @@ impl App {
             .unwrap_or(false)
     }
 
+    fn running_command(&self, sid: u64) -> bool {
+        self.st
+            .session(sid)
+            .and_then(|s| s.messages.last())
+            .map(|m| m.commands.iter().any(|c| c.status == CmdStatus::Running))
+            .unwrap_or(false)
+    }
+
     fn compact(&mut self, sid: u64) {
         if self
             .st
@@ -1230,9 +1245,8 @@ impl App {
             if !self.st.memory_auto {
                 ol.insert("memoria_auto".into(), false.into());
             }
-            if !ol.is_empty() {
-                extra_body = Some(serde_json::json!({ "open_llms": ol }));
-            }
+            ol.insert("pensar".into(), self.st.think.tokens().into());
+            extra_body = Some(serde_json::json!({ "open_llms": ol }));
         }
         let mode = self.st.mode;
         let system = self.system_prompt(sid, mode);
@@ -1294,6 +1308,9 @@ impl App {
     }
 
     pub fn stop(&mut self, sid: u64) {
+        if let Some(c) = self.cmd_stop.remove(&sid) {
+            c.store(true, Ordering::Relaxed);
+        }
         if let Some(c) = self.streams.get(&sid) {
             c.store(true, Ordering::Relaxed);
         }
@@ -1373,6 +1390,7 @@ impl App {
                 }
             }
         }
+        let stop = self.cmd_stop.entry(sid).or_default().clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let reg = self.mcp.clone();
@@ -1394,6 +1412,16 @@ impl App {
             .unwrap_or_default();
         std::thread::spawn(move || {
             for (i, kind, cmd) in todo {
+                if stop.load(Ordering::Relaxed) {
+                    let out = "[parado por você]".to_string();
+                    let _ = tx.send(Bg::Cmd {
+                        sid,
+                        msg,
+                        cmd: i,
+                        out,
+                    });
+                    continue;
+                }
                 let tx2 = tx.clone();
                 // uma falha inesperada vira texto de erro, para o agente nunca ficar parado
                 let run = std::panic::AssertUnwindSafe(|| {
@@ -1417,7 +1445,7 @@ impl App {
                             });
                             out
                         }
-                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read),
+                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read, &stop),
                     }
                 });
                 let out = std::panic::catch_unwind(run)
@@ -1472,6 +1500,7 @@ impl App {
                 Bg::Brain { run, ev } => self.brain_event(run, ev),
                 Bg::Steer(r) => self.steer_result(r),
                 Bg::Coach(ev) => self.coach_event(ev),
+                Bg::Bring(ev) => self.bring_event(ev),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
                     LlmEvent::Delta(t) => {
@@ -1587,6 +1616,12 @@ impl App {
                     self.engine.ready = true;
                     self.catalog_note = "Buscando as IAs…".into();
                     self.load_catalog();
+                    // --procurar: ja busca no Hugging Face (para as fotos de teste)
+                    let args: Vec<String> = std::env::args().collect();
+                    if let Some(i) = args.iter().position(|a| a == "--procurar") {
+                        self.bring.q = args.get(i + 1).cloned().unwrap_or_default();
+                        self.bring_search();
+                    }
                 }
                 Bg::Engine(EngineEvent::Stopped(why)) => {
                     self.engine.ready = false;
@@ -2552,7 +2587,10 @@ impl App {
                 self.st.mode = self.st.mode.next();
             }
         }
-        let streaming = sid.map(|s| self.streams.contains_key(&s)).unwrap_or(false);
+        // enquanto o agente roda um comando, o botao tambem e de parar
+        let streaming = sid
+            .map(|s| self.streams.contains_key(&s) || self.running_command(s))
+            .unwrap_or(false);
         let text_rect = Rect::from_min_max(
             pos2(rect.left() + 4.0, rect.top() + 6.0),
             pos2(rect.right() - 4.0, rect.bottom() - 52.0),
@@ -3050,6 +3088,11 @@ impl App {
                 } else {
                     self.st.favourites.push(key);
                 }
+            }
+            if ui.button("Trazer outra IA…").clicked() {
+                self.view = View::Settings;
+                self.section = Section::LocalServer;
+                ui.memory_mut(|mm| mm.close_popup());
             }
         });
         if refresh {

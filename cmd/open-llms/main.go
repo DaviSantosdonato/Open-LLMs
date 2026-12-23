@@ -63,6 +63,9 @@ func main() {
 	}{runner.Runner{Home: home}, sys.Detect(home)}
 	catalog.LoadRemote(app.R.Home)
 	catalog.LoadLocal(app.R.ModelDir())
+	if err := catalog.LoadAdded(app.R.Home); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	args := os.Args[1:]
 	// aberto com dois cliques: pergunta se quer o app de janela (o padrao,
 	// para quem nao usa terminal) ou a interface no terminal

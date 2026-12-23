@@ -1,10 +1,12 @@
 //! The panes a session can open beside the agent: Terminal, Files, Notebook and Browser.
 use crate::app::{icon_button, App, Bg, BrowserState, FilesState, TermState};
 use crate::model::Cell;
-use crate::theme::{ic, mono, Palette};
+use crate::theme::{self, ic, mono, Palette};
 use crate::tools;
 use eframe::egui::{self, CornerRadius, Margin, Stroke};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 fn pane_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
@@ -23,6 +25,7 @@ impl App {
             input: String::new(),
             cwd: dir.clone(),
             running: false,
+            stop: Default::default(),
             history: Vec::new(),
             hist_pos: 0,
         });
@@ -60,6 +63,9 @@ impl App {
                                             .font(mono(12.5))
                                             .color(p.muted),
                                     );
+                                    if theme::small_button(ui, p, "Parar").clicked() {
+                                        t.stop.store(true, Ordering::Relaxed);
+                                    }
                                 });
                             }
                         });
@@ -146,11 +152,13 @@ impl App {
             }
         } else {
             t.running = true;
+            t.stop = Arc::new(AtomicBool::new(false));
+            let stop = t.stop.clone();
             let cwd = t.cwd.clone();
             let tx = self.tx.clone();
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
-                let out = tools::run_command(&cmd, &cwd);
+                let out = tools::run_until(&cmd, &cwd, std::time::Duration::MAX, &stop);
                 let _ = tx.send(Bg::Term { sid, out });
                 ctx.request_repaint();
             });

@@ -93,6 +93,7 @@ pub fn run_step(
     reg: &mcp::Registry,
     sk: &[skills::Skill],
     read: &[String],
+    stop: &std::sync::atomic::AtomicBool,
 ) -> String {
     match kind {
         "busca" => tools::web_search(cmd),
@@ -114,7 +115,7 @@ pub fn run_step(
                 }
             ),
         },
-        _ => tools::run_command(cmd, dir),
+        _ => tools::run_until(cmd, dir, tools::CMD_LIMIT, stop),
     }
 }
 

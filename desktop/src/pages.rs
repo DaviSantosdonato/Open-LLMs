@@ -16,7 +16,7 @@ fn page_frame() -> egui::Frame {
 }
 
 /// Cartao do Open-Build: superficie, borda fina, canto de 16px e sombra suave.
-fn card(p: &Palette) -> egui::Frame {
+pub fn card(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(if p.dark {
             p.raised
@@ -292,7 +292,7 @@ impl App {
         ui.add_space(18.0);
     }
 
-    fn card_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
+    pub fn card_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
         ui.label(
             RichText::new(title)
                 .font(theme::strong(15.0))
@@ -392,18 +392,26 @@ impl App {
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             Self::card_title(ui, p, "Como rodar as IAs");
-            let before = self.st.motor;
+            let before = (self.st.motor, self.st.think);
             ui.radio_value(&mut self.st.motor, Motor::Auto, "Automático: o motor próprio do Open-LLMs quando a IA tem suporte, senão o llama.cpp");
             ui.radio_value(&mut self.st.motor, Motor::LlamaCpp, "Sempre o llama.cpp");
-            if before != self.st.motor {
+            ui.add_space(10.0);
+            ui.label(RichText::new("Quanto a IA pensa antes de responder").font(theme::strong(13.5)).color(p.text_strong));
+            ui.radio_value(&mut self.st.think, Think::No, "Nada: respostas mais rápidas");
+            ui.radio_value(&mut self.st.think, Think::Short, "Um pouco: bom equilíbrio neste PC");
+            ui.radio_value(&mut self.st.think, Think::Free, "À vontade: pode demorar vários minutos");
+            ui.label(RichText::new("Só muda as IAs que pensam antes de responder.").color(p.text3).size(12.5));
+            if before != (self.st.motor, self.st.think) {
                 self.notify("Vale a partir da próxima mensagem");
             }
         });
         ui.add_space(16.0);
+        self.bring_card(ui, p);
+        ui.add_space(16.0);
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                Self::card_title(ui, p, "IAs do catálogo");
+                Self::card_title(ui, p, "As IAs");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.catalog_note.is_empty() && self.engine.error.is_empty() {
                         ui.label(RichText::new(&self.catalog_note).color(p.text3).size(12.5));

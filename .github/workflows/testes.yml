@@ -1,0 +1,66 @@
+name: testes
+
+# Confere cada pedido (pull request) antes de juntar: os testes do motor e do
+# app, no Linux e no Windows. Nao publica nada; o app de Windows fica anexado
+# na execucao, para experimentar antes de sair a versao.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  motor:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Motor de Windows para experimentar
+        if: runner.os == 'Windows'
+        run: go build -trimpath -o open-llms.exe ./cmd/open-llms
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Windows'
+        with:
+          name: motor-windows
+          path: open-llms.exe
+          retention-days: 14
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Bibliotecas do Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Testes
+        working-directory: desktop
+        run: cargo test --release --locked
+      - name: App de Windows para experimentar
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v5
+        if: runner.os == 'Windows'
+        with:
+          name: app-windows
+          path: desktop/target/release/open-llms-app.exe
+          retention-days: 14

@@ -16,10 +16,15 @@ type Model struct {
 	Local    bool    // convertida pelo usuario (nao baixa de lugar nenhum)
 	Vision   string  // arquivo de visao (mmproj) no mesmo repositorio; vazio: so le texto
 	VisionGB float64 // tamanho do arquivo de visao
+
+	Added      bool   // trazida pela pessoa (minhas-ias.json)
+	Path       string // arquivo da pessoa, fora da pasta das IAs: nunca e apagado
+	VisionPath string // o mesmo, para o arquivo de visao
+	Dir        string // subpasta de models onde fica o que baixou
 }
 
 // Sees diz se a IA entende imagens (sempre pelo llama.cpp).
-func (m Model) Sees() bool { return m.Vision != "" }
+func (m Model) Sees() bool { return m.Vision != "" || m.VisionPath != "" }
 
 // MinRAM e a RAM total recomendada para rodar com folga (modelo + sistema + contexto).
 func (m Model) MinRAM() int { return int(math.Ceil(m.SizeGB*1.4 + 4)) }
@@ -48,7 +53,7 @@ var Models = []Model{
 }
 
 func ByID(id string) (Model, bool) {
-	for _, m := range Models {
+	for _, m := range All() {
 		if m.ID == id {
 			return m, true
 		}

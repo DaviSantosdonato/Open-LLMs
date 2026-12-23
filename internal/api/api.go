@@ -113,6 +113,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/status", s.state)
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("POST /v1/ias", s.addModel)
+	mux.HandleFunc("DELETE /v1/ias/{id}", s.dropModel)
+	mux.HandleFunc("GET /v1/buscar", s.search)
+	mux.HandleFunc("GET /v1/buscar/arquivos", s.searchFiles)
 	mux.HandleFunc("POST /v1/ajuste", s.measure)
 	mux.HandleFunc("DELETE /v1/ajuste", s.dropSteer)
 	mux.HandleFunc("POST /v1/treino", s.startTrain)
@@ -163,6 +167,8 @@ type extraInfo struct {
 	Visao      bool    `json:"visao"`              // entende imagens
 	VisaoGB    float64 `json:"visao_gb,omitempty"` // arquivo a mais, baixado na primeira imagem
 	VisaoBaix  bool    `json:"visao_baixada,omitempty"`
+	Minha      bool    `json:"minha,omitempty"`   // trazida pela pessoa
+	Arquivo    string  `json:"arquivo,omitempty"` // onde esta, se for um arquivo dela
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
@@ -170,11 +176,11 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	active := s.active
 	s.mu.Unlock()
 	data := []modelInfo{}
-	for _, m := range catalog.Models {
+	for _, m := range catalog.All() {
 		data = append(data, modelInfo{m.ID, "model", 0, "open-llms", extraInfo{
 			m.Label, m.Family, m.Strong, m.SizeGB, m.MinRAM(), m.Fit(s.Info.RAMGB),
 			s.R.HasModel(m), m.OwnMotor, m.Local, m.ID == active,
-			m.Sees(), m.VisionGB, m.Sees() && s.R.HasVision(m)}})
+			m.Sees(), m.VisionGB, m.Sees() && s.R.HasVision(m), m.Added, m.Path}})
 	}
 	// as IAs treinadas aparecem como IAs novas: "base+nome"
 	for _, li := range s.savedLoras() {
@@ -185,7 +191,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		data = append(data, modelInfo{m.ID + "+" + li.Nome, "model", li.Data.Unix(), "open-llms", extraInfo{
 			m.Label + " + " + li.Nome, m.Family, fmt.Sprintf("Treinada com %d exemplos.", li.Exemplos), m.SizeGB, m.MinRAM(),
 			m.Fit(s.Info.RAMGB), s.R.HasModel(m), true, m.Local, false,
-			false, 0, false}}) // o treino so roda no motor proprio, que nao ve
+			false, 0, false, false, ""}}) // o treino so roda no motor proprio, que nao ve
 	}
 	writeJSON(w, map[string]any{"object": "list", "data": data})
 }
@@ -216,7 +222,11 @@ type chatReq struct {
 	Messages      []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
+		// ferramentas: o que a IA pediu, e a qual pedido este resultado responde
+		ToolCalls json.RawMessage `json:"tool_calls"`
+		ToolID    string          `json:"tool_call_id"`
 	} `json:"messages"`
+	tuning
 	Extra struct {
 		Motor string `json:"motor"` // "proprio" ou "llama.cpp"; vazio: o proprio quando der
 		// Cerebro manda, a cada palavra, o que a IA fez por dentro
@@ -230,6 +240,9 @@ type chatReq struct {
 		SemMemoria bool `json:"sem_memoria"`
 		// MemoriaAuto false: nao guarda sozinha o que a pessoa contou de si
 		MemoriaAuto *bool `json:"memoria_auto"`
+		// Pensar e quantos tokens a IA pode pensar antes de responder:
+		// 0 nao pensa, -1 sem limite
+		Pensar *int `json:"pensar"`
 	} `json:"open_llms"`
 }
 
@@ -253,6 +266,21 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		req.Extra.Lora = trained
 	}
 	req.Extra.Lora = LoraName(req.Extra.Lora)
+	tune, err := req.params(req.Extra.Pensar)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	tune.MaxTokens = req.MaxTokens
+	if req.MaxCompletion > 0 {
+		tune.MaxTokens = req.MaxCompletion
+	}
+	// so as conversas com ferramentas guardam o papel tool; nas outras ele
+	// segue como mensagem comum
+	tools := tune.NeedsLlama()
+	for _, m := range req.Messages {
+		tools = tools || present(m.ToolCalls)
+	}
 	motor := mo.OwnMotor && (req.Extra.Motor != "llama.cpp" || req.Extra.Lora != "")
 
 	var system []string
@@ -272,8 +300,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 				system = append(system, t)
 			}
 		case "assistant":
+			if present(m.ToolCalls) {
+				msg.ToolCalls = m.ToolCalls
+			}
 			hist = append(hist, msg)
-		default: // user, tool
+		case "tool", "function":
+			if tools {
+				msg.Role, msg.ToolID = "tool", m.ToolID
+				hist = append(hist, msg)
+				continue
+			}
+			fallthrough
+		default:
 			if n := len(hist); n > 0 && hist[n-1].Role == "user" {
 				hist[n-1].Join(msg)
 			} else {
@@ -281,11 +319,22 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if len(hist) == 0 || hist[len(hist)-1].Role != "user" {
+	if len(hist) == 0 || hist[len(hist)-1].Role == "assistant" {
 		fail(w, 400, "a conversa precisa terminar com uma mensagem do usuario")
 		return
 	}
 	vision := images > 0
+	if tools {
+		switch {
+		case req.Extra.Lora != "":
+			fail(w, 400, "as IAs treinadas ainda nao usam ferramentas nem formato de resposta; use "+mo.ID)
+			return
+		case req.Extra.Ajuste != nil:
+			fail(w, 400, "o ajuste de comportamento nao funciona com ferramentas nem formato de resposta")
+			return
+		}
+		motor = false // o motor proprio ainda nao fala o formato das ferramentas
+	}
 	if vision {
 		switch {
 		case !mo.Sees():
@@ -306,7 +355,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	autoMem := ""
 	if !req.Extra.SemMemoria {
 		last := hist[len(hist)-1].Content
-		if fact, ok := memory.Detect(last); ok {
+		if fact, ok := memory.Detect(last); ok && hist[len(hist)-1].Role == "user" {
 			memory.Add(s.R.Home, fact)
 		} else if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "user" &&
 			(req.Extra.MemoriaAuto == nil || *req.Extra.MemoriaAuto) && memory.Worth(last) {
@@ -380,14 +429,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		})
 		defer t.SetTrace(nil)
 	}
-	limit := req.MaxTokens
-	if req.MaxCompletion > 0 {
-		limit = req.MaxCompletion
-	}
-	lim, exact := be.(backend.Limiter)
+	limit := tune.MaxTokens
+	tune.OnTool = out.tool
+	tb, exact := be.(backend.Tuner)
 	if exact {
-		lim.SetMaxTokens(limit) // o motor conta os tokens de verdade
-		defer lim.SetMaxTokens(0)
+		tb.SetParams(tune) // o motor conta os tokens de verdade
+		defer tb.SetParams(backend.Params{})
 	}
 	gctx, stopGen := context.WithCancel(r.Context())
 	defer stopGen()
@@ -650,7 +697,8 @@ type out struct {
 	think  strings.Builder
 	text   strings.Builder
 	head   bool
-	finish string // por que parou: stop, ou length no max_tokens
+	tools  []json.RawMessage // pedidos de ferramenta, em pedacos
+	finish string            // por que parou: stop, tool_calls, ou length no max_tokens
 }
 
 func newOut(w http.ResponseWriter, stream bool, model string) *out {
@@ -698,7 +746,18 @@ func (o *out) delta(t string, thinking bool) {
 	}
 }
 
+// tool recebe um pedaco de pedido de ferramenta.
+func (o *out) tool(d json.RawMessage) {
+	o.tools = append(o.tools, d)
+	if o.stream {
+		o.chunk(map[string]any{"tool_calls": d}, nil, nil)
+	}
+}
+
 func (o *out) done(st backend.Stats) {
+	if len(o.tools) > 0 && o.finish == "stop" {
+		o.finish = "tool_calls"
+	}
 	usage := map[string]any{"completion_tokens": st.Tokens, "total_tokens": st.Ctx}
 	extra := map[string]any{"usage": usage, "open_llms": map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}}
 	if o.stream {
@@ -709,6 +768,12 @@ func (o *out) done(st backend.Stats) {
 	msg := map[string]any{"role": "assistant", "content": o.text.String()}
 	if o.think.Len() > 0 {
 		msg["reasoning_content"] = o.think.String()
+	}
+	if calls := backend.JoinTools(o.tools); len(calls) > 0 {
+		msg["tool_calls"] = calls
+		if o.text.Len() == 0 {
+			msg["content"] = nil
+		}
 	}
 	res := map[string]any{"id": o.id, "object": "chat.completion", "created": o.start.Unix(), "model": o.model,
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": o.finish}}}

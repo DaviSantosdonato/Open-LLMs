@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/OpenWorld-lab/Open-LLMs/internal/api"
@@ -46,7 +47,7 @@ func runAPI(r runner.Runner, info sys.Info, args []string) error {
 	stop := make(chan struct{}, 1)
 	go func() {
 		c := make(chan os.Signal, 1)
-		signal.Notify(c, os.Interrupt)
+		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 		<-c
 		stop <- struct{}{}
 	}()

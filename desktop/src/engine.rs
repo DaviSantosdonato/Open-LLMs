@@ -38,6 +38,11 @@ pub struct CatModel {
     /// Entende imagens.
     #[serde(default)]
     pub visao: bool,
+    /// Trazida pela pessoa, e o arquivo dela neste PC (se nao foi baixada).
+    #[serde(default)]
+    pub minha: bool,
+    #[serde(default)]
+    pub arquivo: String,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -238,6 +243,46 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(10))
         .build()
+}
+
+/// A resposta do motor, ou o motivo que ele deu para recusar.
+fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, String> {
+    match r {
+        Ok(r) => Ok(r),
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            Err(serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.pointer("/error/message")?.as_str().map(String::from))
+                .unwrap_or_else(|| format!("o motor respondeu {code}")))
+        }
+        Err(e) => Err(format!("não consegui falar com o motor: {e}")),
+    }
+}
+
+/// Pedidos que podem esperar a IA terminar uma resposta, ou a internet.
+fn patient() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+}
+
+pub fn get<T: serde::de::DeserializeOwned>(url: &str, q: &[(&str, &str)]) -> Result<T, String> {
+    let mut r = patient().get(url);
+    for (k, v) in q {
+        r = r.query(k, v);
+    }
+    answer(r.call())?.into_json().map_err(|e| e.to_string())
+}
+
+pub fn post(url: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    answer(patient().post(url).send_json(body))?
+        .into_json()
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete(url: &str) -> Result<(), String> {
+    answer(patient().delete(url).call()).map(|_| ())
 }
 
 pub fn models(base: &str) -> Result<Vec<CatModel>, String> {

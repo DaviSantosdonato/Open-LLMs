@@ -82,7 +82,7 @@ func content(role string, raw json.RawMessage) (backend.Msg, error) {
 // seers lista as IAs do catalogo que veem imagens.
 func seers() []string {
 	var ids []string
-	for _, m := range catalog.Models {
+	for _, m := range catalog.All() {
 		if m.Sees() {
 			ids = append(ids, m.ID)
 		}

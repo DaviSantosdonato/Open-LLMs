@@ -214,6 +214,26 @@ pub struct SavedItem {
     pub session_title: String,
 }
 
+/// Quanto as IAs que pensam podem pensar antes de cada resposta.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Think {
+    No,
+    #[default]
+    Short,
+    Free,
+}
+
+impl Think {
+    /// O limite em tokens que o motor entende.
+    pub fn tokens(self) -> i64 {
+        match self {
+            Think::No => 0,
+            Think::Short => 512,
+            Think::Free => -1,
+        }
+    }
+}
+
 /// Qual motor o Open-LLMs usa para rodar as IAs deste PC.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Motor {
@@ -307,6 +327,8 @@ pub struct State {
     pub auto_update: bool,
     /// A IA guarda sozinha na memoria o que a pessoa conta de si.
     pub memory_auto: bool,
+    /// Quanto a IA pensa antes de responder.
+    pub think: Think,
 }
 
 fn one() -> f32 {
@@ -368,6 +390,7 @@ impl Default for State {
             plugins_off: Vec::new(),
             auto_update: true,
             memory_auto: true,
+            think: Think::default(),
         }
     }
 }

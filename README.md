@@ -77,7 +77,8 @@ O que dá para fazer nele:
 
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
-- **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
+- **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
+- **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
 - **Acesso à internet.** O agente pesquisa na web e abre páginas para ler; a página aberta também aparece no painel Navegador da sessão.
 - **Painéis em cada sessão:** Terminal, Caderno (Python, guardando as variáveis entre células), Navegador e Arquivos (ler, editar e citar no chat com `@arquivo`).
 - **Memória**, a mesma do terminal: o que as IAs lembram de você entre conversas, em Configurações → Motor do Open-LLMs. No app ela também **guarda sozinha o que for importante**: quando você conta algo sobre você (nome, trabalho, projetos, como prefere as respostas), a IA anota depois de responder. Só fica o que estava mesmo na sua mensagem, e dá para desligar no mesmo lugar.
@@ -141,6 +142,10 @@ open-llms api --porta 9000
 
 `GET /v1/models` lista o catálogo (com o que já está baixado e o que cabe no PC), `GET /v1/status` mostra o estado do motor e `POST /v1/chat/completions` conversa, com ou sem `stream`. O `max_tokens` limita o tamanho da resposta: ela para nesse número de tokens e vem com `finish_reason` igual a `length`. A IA pedida é baixada e carregada sozinha. A API só atende pedidos deste PC.
 
+Também valem `temperature`, `top_p`, `seed`, `stop`, `reasoning_effort`, `response_format` e as **ferramentas** (`tools`, `tool_choice`), com `tool_calls` na resposta e mensagens do papel `tool`. Pedidos com ferramentas ou `response_format` rodam pelo llama.cpp. O que vier com valor inválido dá erro 400.
+
+As IAs que pensam antes de responder têm um limite de 1024 tokens de raciocínio, para não passar minutos pensando na CPU. Para mudar, use `"reasoning_effort"` (`none`, `minimal`, `low`, `medium`, `high` ou `max`, este sem limite) ou o número exato em `"open_llms": {"pensar": 512}` (`0` não pensa, `-1` sem limite). No app, a escolha fica em Configurações → Motor do Open-LLMs.
+
 ### Imagens
 
 Quatro IAs da lista veem imagens. As quatro acertaram os testes, feitos no Linux, só com a CPU, com poucas imagens simples de resposta conhecida: formas, cores, contagem e texto escrito. Com fotos de verdade ainda não medimos.
@@ -202,6 +207,19 @@ Tudo fica em `~/.open-llms`. Para usar outra pasta, defina a variável `OPEN_LLM
 | Nemotron (NVIDIA) | 3.5 Bolt E4B, 3 Nano 4B | arquivos oficiais da [NVIDIA](https://huggingface.co/nvidia) |
 
 Cada IA baixa direto do Hugging Face, dos arquivos da coluna ao lado.
+
+## Trazer outra IA
+
+A lista não limita o que você pode usar. No app, em Configurações → Motor do Open-LLMs → **Trazer outra IA**:
+
+- **Um arquivo do seu PC:** escolha o `.gguf`. Ele fica onde está, sem cópia, e tirar a IA da lista não apaga o arquivo.
+- **Do Hugging Face:** procure pelo nome ou cole o endereço da página, veja os tamanhos e o que cabe no seu PC, e escolha um. Ela baixa na primeira mensagem.
+
+Se a IA vê imagens, o arquivo de visão (`mmproj`) é achado sozinho: no repositório, ou na mesma pasta do arquivo quando só há uma IA nela. Vale para as arquiteturas de conversa que o llama.cpp desta versão abre; se ele não conhecer, o app diz qual é. Ainda não entram IAs partidas em vários arquivos nem as que pedem login no Hugging Face.
+
+Pela API: `GET /v1/buscar?q=nome`, `GET /v1/buscar/arquivos?repo=dono/nome`, `POST /v1/ias` com `{"caminho": "C:/IAs/minha.gguf"}` ou `{"repo": "dono/nome", "arquivo": "ia.gguf"}`, e `DELETE /v1/ias/<id>`.
+
+Os arquivos baixados do Hugging Face e o llama.cpp são conferidos pelo SHA256 antes de usar.
 
 ## Converter outras IAs
 

@@ -4,6 +4,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,16 @@ import (
 
 // Versao do llama.cpp fixada: todo mundo roda o mesmo binario.
 const LlamaTag = "b13081"
+
+// SHA-256 de cada pacote dessa versao: troque junto com LlamaTag.
+var llamaSums = map[string]string{
+	"macos-arm64.tar.gz":  "5c2e394ac68ce57f6cf63bedba3be205b6d9c7dcd19a71f5cc27b20581c17b86",
+	"macos-x64.tar.gz":    "5ff74c0580d160dc450d01fa1edb55021d1d37c8f8e6b4c9636721cdedd02ea9",
+	"ubuntu-arm64.tar.gz": "fd6606956e8b6bc0652dfb3c698afb743d013fc5d853cf46292bf0f4e98292ac",
+	"ubuntu-x64.tar.gz":   "206fcd594b62718b1d28743e7b1d7a3a410adf82ada73dbc3b24bcf11328fffd",
+	"win-cpu-arm64.zip":   "8e8b15454b5de6a169332ad33e44dd182415553dd9dc6f31e480d25e2ef30026",
+	"win-cpu-x64.zip":     "c918b1e6ffba5e3b2356c84a23aeb219089f811c326dd8baf0055dd05b82417c",
+}
 
 type Runner struct{ Home string }
 
@@ -28,7 +39,12 @@ func exe(name string) string {
 	return name
 }
 
-func (r Runner) ModelPath(m catalog.Model) string { return filepath.Join(r.ModelDir(), m.File) }
+func (r Runner) ModelPath(m catalog.Model) string {
+	if m.Path != "" {
+		return m.Path
+	}
+	return filepath.Join(r.ModelDir(), filepath.FromSlash(m.Dir), filepath.FromSlash(m.File))
+}
 
 func (r Runner) HasModel(m catalog.Model) bool {
 	_, err := os.Stat(r.ModelPath(m))
@@ -38,7 +54,10 @@ func (r Runner) HasModel(m catalog.Model) bool {
 // VisionPath e onde fica o arquivo de visao da IA. Leva o nome do arquivo da
 // IA porque varios repositorios chamam o deles so de "mmproj-F16.gguf".
 func (r Runner) VisionPath(m catalog.Model) string {
-	return filepath.Join(r.ModelDir(), "visao", filepath.FromSlash(m.File))
+	if m.Path != "" {
+		return m.VisionPath
+	}
+	return filepath.Join(r.ModelDir(), "visao", filepath.FromSlash(m.Dir), filepath.FromSlash(m.File))
 }
 
 func (r Runner) HasVision(m catalog.Model) bool {
@@ -46,8 +65,21 @@ func (r Runner) HasVision(m catalog.Model) bool {
 	return err == nil
 }
 
-// RemoveModel apaga a IA do disco, com o arquivo de visao dela se houver.
+// RemoveModel apaga a IA do disco, com o arquivo de visao dela se houver. Uma
+// IA que a pessoa trouxe tambem sai da lista; o arquivo dela, se ja estava
+// neste PC, nao e apagado.
 func (r Runner) RemoveModel(m catalog.Model) error {
+	if m.Path != "" {
+		return catalog.RemoveAdded(r.Home, m.ID)
+	}
+	if m.Added {
+		for _, p := range []string{r.VisionPath(m), r.ModelPath(m)} {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		return catalog.RemoveAdded(r.Home, m.ID)
+	}
 	if err := os.Remove(r.VisionPath(m)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -94,11 +126,17 @@ func (r Runner) InstallEngineCtx(ctx context.Context, prog fetch.Progress) error
 	name := fmt.Sprintf("llama-%s-bin-%s", LlamaTag, a)
 	url := fmt.Sprintf("https://github.com/ggml-org/llama.cpp/releases/download/%s/%s", LlamaTag, name)
 	pkg := filepath.Join(r.Home, name)
-	if err := fetch.DownloadCtx(ctx, url, pkg, prog); err != nil {
+	if err := fetch.DownloadSum(ctx, url, pkg, llamaSums[a], prog); err != nil {
 		return err
 	}
 	defer os.Remove(pkg)
 	return fetch.ExtractBinaries(pkg, r.BinDir(), exe("llama-server"))
+}
+
+// hubFile e o endereco de um arquivo no Hugging Face.
+func hubFile(repo, file string) string {
+	u := url.URL{Path: "/" + repo + "/resolve/main/" + file}
+	return catalog.HubURL + u.EscapedPath()
 }
 
 // InstallModel baixa o GGUF do modelo, se ainda nao estiver baixado.
@@ -111,10 +149,13 @@ func (r Runner) InstallModelCtx(ctx context.Context, m catalog.Model, prog fetch
 	if r.HasModel(m) {
 		return nil
 	}
+	if m.Path != "" {
+		return fmt.Errorf("o arquivo de %s nao esta mais em %s", m.Label, m.Path)
+	}
 	if m.Local {
 		return fmt.Errorf("o arquivo de %s sumiu; converta de novo com open-llms converter", m.Label)
 	}
-	url := fmt.Sprintf("https://huggingface.co/%s/resolve/main/%s", m.Repo, m.File)
+	url := hubFile(m.Repo, m.File)
 	return fetch.DownloadCtx(ctx, url, r.ModelPath(m), prog)
 }
 
@@ -126,7 +167,10 @@ func (r Runner) InstallVisionCtx(ctx context.Context, m catalog.Model, prog fetc
 	if r.HasVision(m) {
 		return nil
 	}
-	url := fmt.Sprintf("https://huggingface.co/%s/resolve/main/%s", m.Repo, m.Vision)
+	if m.Vision == "" {
+		return fmt.Errorf("o arquivo de visao de %s nao esta mais em %s", m.Label, m.VisionPath)
+	}
+	url := hubFile(m.Repo, m.Vision)
 	return fetch.DownloadCtx(ctx, url, r.VisionPath(m), prog)
 }
 

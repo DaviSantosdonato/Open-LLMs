@@ -377,14 +377,10 @@ pub fn ghost_button(ui: &mut egui::Ui, p: &Palette, text: &str, enabled: bool) -
 
 /// Rotulo de secao: 11px negrito, MAIUSCULAS, letras espacadas, cor text3.
 pub fn section_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    let spaced: String = text
-        .to_uppercase()
-        .chars()
-        .flat_map(|c| [c, '\u{200A}'])
-        .collect();
     ui.label(
-        egui::RichText::new(spaced)
+        egui::RichText::new(text.to_uppercase())
             .font(strong(11.0))
+            .extra_letter_spacing(1.0)
             .color(p.text3),
     );
 }

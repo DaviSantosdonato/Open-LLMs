@@ -4,7 +4,8 @@
 //! OPEN_LLMS_MEDIR_MOTOR=http://127.0.0.1:porta/v1 OPEN_LLMS_MEDIR_IAS=ia1,ia2
 //! cargo test --release medir_agente -- --ignored --nocapture
 //! Opcional: OPEN_LLMS_MEDIR_TAREFAS=ola,contar, OPEN_LLMS_MEDIR_SAIDA=pasta
-//! (guarda cada conversa e um resultados.jsonl) e OPEN_LLMS_MEDIR_COM=llama.cpp
+//! (guarda cada conversa e um resultados.jsonl), OPEN_LLMS_MEDIR_PENSAR=512
+//! (tokens de raciocinio) e OPEN_LLMS_MEDIR_COM=llama.cpp
 //! (a mesma IA pelo llama.cpp, que le o pedido mais rapido).
 use crate::agent::{agent_system, chat_history, reply_commands, run_step, tool_report};
 use crate::llm::{self, ChatRequest, LlmEvent};
@@ -194,10 +195,14 @@ fn perguntar(
         model: ia.to_string(),
         system: system.to_string(),
         messages: chat_history(msgs),
-        extra: std::env::var("OPEN_LLMS_MEDIR_COM")
-            .ok()
-            .filter(|m| !m.is_empty())
-            .map(|m| serde_json::json!({"open_llms": {"motor": m}})),
+        extra: Some(serde_json::json!({"open_llms": {
+            "motor": std::env::var("OPEN_LLMS_MEDIR_COM").unwrap_or_default(),
+            "pensar": std::env::var("OPEN_LLMS_MEDIR_PENSAR")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(crate::model::Think::default().tokens()),
+            "sem_memoria": true,
+        }})),
         api_key: String::new(),
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -284,7 +289,15 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
                     Err(e) => format!("Não consegui abrir {}: {e}", c.cmd),
                 }
             } else {
-                run_step(&c.kind, &c.cmd, dir, &Default::default(), &[], &[])
+                run_step(
+                    &c.kind,
+                    &c.cmd,
+                    dir,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    &AtomicBool::new(false),
+                )
             };
             c.status = CmdStatus::Done(out);
         }

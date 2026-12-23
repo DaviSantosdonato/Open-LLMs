@@ -1,7 +1,10 @@
 //! Comandos, o Python do caderno e a leitura de paginas.
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -20,7 +23,7 @@ fn shell(cmd: &str) -> (Command, Option<std::path::PathBuf>) {
 /// aspas e simbolos nao se perdem e os erros saem como texto.
 #[cfg(windows)]
 fn shell(cmd: &str) -> (Command, Option<std::path::PathBuf>) {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static N: AtomicU64 = AtomicU64::new(0);
     let script = format!(
         "$ProgressPreference='SilentlyContinue'
@@ -65,32 +68,123 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{head}\n… (saída cortada em {max} caracteres)")
 }
 
-/// Runs a command in a folder and returns everything it printed plus its exit code.
+/// Quanto um comando pode demorar. Passou disso, para com o que ja escreveu.
+pub const CMD_LIMIT: Duration = Duration::from_secs(600);
+
+/// Roda um comando na pasta e devolve tudo o que ele escreveu e o codigo de saida.
 pub fn run_command(cmd: &str, cwd: &Path) -> String {
+    run_until(cmd, cwd, CMD_LIMIT, &AtomicBool::new(false))
+}
+
+/// Encerra o programa e tudo o que ele abriu.
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .creation_flags(NO_WINDOW)
+        .output();
+    #[cfg(not(windows))]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Guarda o que chega de uma saida do programa, ate o fim dela. So o comeco
+/// fica na memoria: um programa em circulo pode escrever sem parar.
+fn collect(mut from: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, Arc<AtomicBool>) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let end = Arc::new(AtomicBool::new(false));
+    let (b, e) = (buf.clone(), end.clone());
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = from.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let mut v = b.lock().unwrap();
+            if v.len() < MAX_OUTPUT * 4 {
+                v.extend_from_slice(&chunk[..n]);
+            }
+        }
+        e.store(true, Ordering::Relaxed);
+    });
+    (buf, end)
+}
+
+/// Como o run_command, mas para em `limit` ou quando `stop` virar verdadeiro.
+pub fn run_until(cmd: &str, cwd: &Path, limit: Duration, stop: &AtomicBool) -> String {
     let (mut c, tmp) = shell(cmd);
     // programas em Python escrevem com acento certo na saida
     c.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
-    let result = c.current_dir(cwd).stdin(Stdio::null()).output();
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0); // para encerrar junto o que o comando abrir
+    }
+    let spawned = c
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(t) = tmp {
+                let _ = std::fs::remove_file(t);
+            }
+            return format!("Não consegui rodar o comando: {e}");
+        }
+    };
+    let (out, out_end) = collect(child.stdout.take().expect("saida ligada acima"));
+    let (err, err_end) = collect(child.stderr.take().expect("saida ligada acima"));
+    let start = Instant::now();
+    let (mut code, mut why) = (-1, "");
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                code = st.code().unwrap_or(-1);
+                break;
+            }
+            Ok(None) if stop.load(Ordering::Relaxed) => why = "parado por você",
+            Ok(None) if start.elapsed() >= limit => why = "parado: passou do tempo limite",
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(_) => {}
+        }
+        kill_tree(&mut child);
+        break;
+    }
+    // um programa deixado em segundo plano segura a saida aberta: nao espera por ele
+    let end = Instant::now();
+    while !(out_end.load(Ordering::Relaxed) && err_end.load(Ordering::Relaxed))
+        && end.elapsed() < Duration::from_millis(500)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     if let Some(t) = tmp {
         let _ = std::fs::remove_file(t);
     }
-    match result {
-        Ok(o) => {
-            let mut s = String::from_utf8_lossy(&o.stdout).to_string();
-            let err = String::from_utf8_lossy(&o.stderr);
-            if !err.trim().is_empty() {
-                if !s.is_empty() && !s.ends_with('\n') {
-                    s.push('\n');
-                }
-                s.push_str(&err);
-            }
-            let code = o.status.code().unwrap_or(-1);
-            if code != 0 {
-                s.push_str(&format!("\n[código de saída {code}]"));
-            }
-            clip(s.trim_end(), MAX_OUTPUT)
+    let mut s = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+    let err = String::from_utf8_lossy(&err.lock().unwrap()).to_string();
+    if !err.trim().is_empty() {
+        if !s.is_empty() && !s.ends_with('\n') {
+            s.push('\n');
         }
-        Err(e) => format!("Não consegui rodar o comando: {e}"),
+        s.push_str(&err);
+    }
+    let s = clip(s.trim_end(), MAX_OUTPUT);
+    if !why.is_empty() {
+        format!("{s}\n[{why}]")
+    } else if code != 0 {
+        format!("{s}\n[código de saída {code}]")
+    } else {
+        s
     }
 }
 
@@ -197,11 +291,27 @@ impl Drop for Kernel {
     }
 }
 
+/// O caminho a partir da pasta de trabalho, quando a IA escreve o caminho
+/// completo de um arquivo que fica dentro dela.
+fn inside(dir: &Path, path: &str) -> Option<String> {
+    let base = dir.display().to_string().replace('\\', "/");
+    let base = base.trim_start_matches("//?/").trim_end_matches('/');
+    let head = path.get(..base.len())?;
+    let same = if cfg!(windows) {
+        head.to_lowercase() == base.to_lowercase()
+    } else {
+        head == base
+    };
+    let rest = path[base.len()..].strip_prefix('/')?;
+    same.then(|| rest.to_string())
+}
+
 /// Grava um arquivo do agente ("caminho\nconteudo") dentro da pasta de trabalho.
-/// Caminho fora da pasta (absoluto ou com ..) e recusado.
+/// Caminho que saia da pasta e recusado.
 pub fn write_file(dir: &Path, spec: &str) -> String {
     let (rel, content) = spec.split_once('\n').unwrap_or((spec, ""));
     let rel = rel.trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
     let p = Path::new(&rel);
     let escapes = p.is_absolute()
         || rel.contains(':')
@@ -541,6 +651,34 @@ mod tests {
         assert!(k.alive());
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn comando_tem_hora_para_acabar() {
+        let dir = std::env::temp_dir();
+        let (no, yes) = (AtomicBool::new(false), AtomicBool::new(true));
+        let t = Instant::now();
+        // o sleep e filho do sh: tem que morrer junto
+        let r = run_until(
+            "echo antes; sleep 47.31; echo depois",
+            &dir,
+            Duration::from_millis(300),
+            &no,
+        );
+        assert!(r.contains("antes") && r.contains("tempo limite"), "{r}");
+        assert!(!r.contains("depois"), "{r}");
+        let left = run_command("pgrep -f '[s]leep 47.31'", &dir);
+        assert!(left.contains("código de saída 1"), "ficou rodando: {left}");
+        let r = run_until("sleep 30", &dir, CMD_LIMIT, &yes);
+        assert!(r.contains("parado por você"), "{r}");
+        // um servidor deixado em segundo plano nao prende o agente
+        let r = run_until("sleep 5 & echo pronto", &dir, CMD_LIMIT, &no);
+        assert_eq!(r, "pronto");
+        // sem quebra de memoria nem travar com muita saida
+        let r = run_until("yes | head -c 3000000; exit 3", &dir, CMD_LIMIT, &no);
+        assert!(r.contains("saída cortada") && r.contains("saída 3"));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
     #[cfg(windows)]
     #[test]
     fn roda_no_powershell() {
@@ -588,6 +726,17 @@ mod tests {
             "print(\"olá\")\n"
         );
         assert!(write_file(&dir, "sub/ola.py\nx = 1").starts_with("Reescrevi"));
+        // o caminho completo tambem vale, se for dentro da pasta
+        let full = format!("{}/sub/b.txt", dir.display());
+        assert_eq!(
+            write_file(&dir, &format!("{full}\nx")),
+            "Criei sub/b.txt (1 linha)."
+        );
+        assert!(dir.join("sub/b.txt").is_file());
+        for bad in ["/../fora.txt", "-outra/fora.txt", ""] {
+            let r = write_file(&dir, &format!("{}{bad}\nx", dir.display()));
+            assert!(r.starts_with("Não gravei"), "{bad}: {r}");
+        }
         assert!(write_file(&dir, "../fora.txt\nx").starts_with("Não gravei"));
         assert!(write_file(&dir, "C:/fora.txt\nx").starts_with("Não gravei"));
         assert!(write_file(&dir, "/etc/fora\nx").starts_with("Não gravei"));
