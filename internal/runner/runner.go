@@ -193,10 +193,19 @@ func (r Runner) Chat(m catalog.Model, ramGB float64) error {
 	return run(filepath.Join(r.BinDir(), exe("llama-cli")), r.args(m, ramGB, false))
 }
 
+// serverArgs junta o endereco e o limite de memoria para as conversas de antes.
+// Sem esse limite o llama-server guarda ate 8 GB delas, fora a IA: num PC de
+// 16 GB, o sistema acaba matando o programa. Aqui e 1/16 da memoria.
+func (r Runner) serverArgs(m catalog.Model, ramGB float64, port int, vision bool) []string {
+	cache := min(max(int(ramGB*1024/16), 256), 8192)
+	return append(r.args(m, ramGB, vision), "--cache-ram", fmt.Sprint(cache),
+		"--host", "127.0.0.1", "--port", fmt.Sprint(port))
+}
+
 // ServerCommand monta o llama-server (sem iniciar), para rodar em segundo
 // plano. Com vision, ele tambem entende imagens.
 func (r Runner) ServerCommand(m catalog.Model, ramGB float64, port int, vision bool) *exec.Cmd {
-	return r.Server(append(r.args(m, ramGB, vision), "--host", "127.0.0.1", "--port", fmt.Sprint(port))...)
+	return r.Server(r.serverArgs(m, ramGB, port, vision)...)
 }
 
 // Server monta o llama-server com estas opcoes (sem iniciar).
@@ -206,6 +215,5 @@ func (r Runner) Server(args ...string) *exec.Cmd {
 
 // Serve sobe a interface web + API compativel com OpenAI.
 func (r Runner) Serve(m catalog.Model, ramGB float64, port int) error {
-	a := append(r.args(m, ramGB, false), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
-	return run(filepath.Join(r.BinDir(), exe("llama-server")), a)
+	return run(filepath.Join(r.BinDir(), exe("llama-server")), r.serverArgs(m, ramGB, port, false))
 }

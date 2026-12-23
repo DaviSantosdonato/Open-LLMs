@@ -670,7 +670,10 @@ func same(a, b []backend.Msg) bool {
 // ela tambem responde texto, entao so recarrega se a visao estiver faltando.
 func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor, vision bool, status func(string, int64, int64)) (backend.Backend, error) {
 	s.mu.Lock()
-	if s.be != nil && s.active == mo.ID && s.motor == motor && (s.vision || !vision) {
+	// se o programa da IA caiu, abre outro em vez de falar com o que morreu
+	p, ok := s.be.(interface{ Alive() bool })
+	dead := ok && !p.Alive()
+	if s.be != nil && !dead && s.active == mo.ID && s.motor == motor && (s.vision || !vision) {
 		be := s.be
 		s.mu.Unlock()
 		return be, nil

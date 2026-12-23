@@ -22,6 +22,16 @@ type proc struct {
 
 func (p *proc) URL() string { return fmt.Sprintf("http://127.0.0.1:%d", p.port) }
 
+// Alive diz se o programa continua rodando.
+func (p *proc) Alive() bool {
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
+}
+
 func (p *proc) Close() {
 	if p.cmd.Process != nil {
 		p.cmd.Process.Kill()
@@ -67,16 +77,6 @@ func startServer(r runner.Runner, cmd *exec.Cmd, port int, log string) (*proc, e
 // Helper e uma IA pequena que ajuda a principal (achar trechos, ouvir,
 // falar...), num llama-server so dela.
 type Helper struct{ *proc }
-
-// Alive diz se ela continua rodando.
-func (h *Helper) Alive() bool {
-	select {
-	case <-h.done:
-		return false
-	default:
-		return true
-	}
-}
 
 // StartHelper liga a ajudante com estas opcoes do llama-server.
 func StartHelper(r runner.Runner, name string, args ...string) (*Helper, error) {
