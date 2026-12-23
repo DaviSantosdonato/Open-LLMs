@@ -228,7 +228,7 @@ impl App {
         let mut talk: Option<String> = None;
         let mut again = false;
         egui::Frame::new()
-            .inner_margin(Margin { left: 40, right: 40, top: 28, bottom: 20 })
+            .inner_margin(Margin { left: 40, right: 0, top: 28, bottom: 2 })
             .show(ui, |ui| {
                 ui.label(RichText::new("Converter").font(theme::strong(24.0)).color(p.text_strong));
                 ui.label(
@@ -238,7 +238,7 @@ impl App {
                 );
                 ui.add_space(18.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width(760.0);
+                    ui.set_max_width((ui.available_width() - 40.0).min(980.0));
                     // ---------- de onde vem ----------
                     crate::brain::card(p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -253,7 +253,7 @@ impl App {
                             let w = (ui.available_width() - 140.0).max(200.0);
                             let r = ui.add_enabled(
                                 !running,
-                                egui::TextEdit::singleline(&mut self.conv.src)
+                                egui::TextEdit::singleline(&mut self.conv.src).margin(theme::FIELD)
                                     .hint_text("Qwen/Qwen2.5-1.5B-Instruct")
                                     .desired_width(w),
                             );
@@ -292,10 +292,7 @@ impl App {
                         ];
                         ui.add_enabled_ui(!running, |ui| {
                             for (q, name, text) in opts {
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(&mut self.conv.quant, q, RichText::new(name).font(theme::strong(13.5)).color(p.text_strong));
-                                    ui.label(RichText::new(text).color(p.muted).size(13.0));
-                                });
+                                theme::radio(ui, p, &mut self.conv.quant, q, name, text);
                             }
                         });
                     });

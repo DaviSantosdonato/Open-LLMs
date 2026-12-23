@@ -12,6 +12,13 @@ fn pane_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .inner_margin(Margin::symmetric(18, 12))
         .fill(p.panel)
+        // acompanha o canto redondo do painel de tras
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 14,
+            se: 14,
+        })
 }
 
 impl App {
@@ -305,7 +312,7 @@ impl App {
                     }
                     if f.open.is_some() {
                         egui::ScrollArea::both().id_salt(("file-edit", sid)).auto_shrink([false, false]).show(ui, |ui| {
-                            let r = ui.add(egui::TextEdit::multiline(&mut f.content).code_editor().font(mono(13.0)).desired_width(f32::INFINITY).desired_rows(30));
+                            let r = ui.add(egui::TextEdit::multiline(&mut f.content).margin(theme::FIELD).code_editor().font(mono(13.0)).desired_width(f32::INFINITY).desired_rows(30));
                             if r.changed() {
                                 f.dirty = true;
                             }
@@ -525,13 +532,45 @@ impl App {
                                             {
                                                 acts.push(NbAct::Del(i));
                                             }
-                                            if i + 1 < n && ui.small_button("↓").clicked() {
+                                            if i + 1 < n
+                                                && icon_button(
+                                                    ui,
+                                                    ic::DOWN,
+                                                    24.0,
+                                                    11.0,
+                                                    p.muted,
+                                                    p.hover,
+                                                )
+                                                .on_hover_text("Descer a célula")
+                                                .clicked()
+                                            {
                                                 acts.push(NbAct::Down(i));
                                             }
-                                            if i > 0 && ui.small_button("↑").clicked() {
+                                            if i > 0
+                                                && icon_button(
+                                                    ui,
+                                                    ic::UP,
+                                                    24.0,
+                                                    11.0,
+                                                    p.muted,
+                                                    p.hover,
+                                                )
+                                                .on_hover_text("Subir a célula")
+                                                .clicked()
+                                            {
                                                 acts.push(NbAct::Up(i));
                                             }
-                                            if ui.small_button("+ abaixo").clicked() {
+                                            if icon_button(
+                                                ui,
+                                                ic::ADD,
+                                                24.0,
+                                                11.0,
+                                                p.muted,
+                                                p.hover,
+                                            )
+                                            .on_hover_text("Nova célula abaixo")
+                                            .clicked()
+                                            {
                                                 acts.push(NbAct::Add(false, Some(i + 1)));
                                             }
                                         },
@@ -544,6 +583,7 @@ impl App {
                                         .frame(false)
                                 } else {
                                     egui::TextEdit::multiline(&mut c.source)
+                                        .margin(theme::FIELD)
                                         .code_editor()
                                         .font(mono(13.0))
                                         .desired_width(f32::INFINITY)
@@ -639,16 +679,18 @@ impl App {
         let mut open = false;
         pane_frame(p).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut b.input).hint_text("Digite um endereço, por exemplo example.com").desired_width(ui.available_width() - 230.0).margin(Margin::symmetric(10, 7)));
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    go = true;
-                }
-                if ui.button("Ler a página").clicked() {
-                    go = true;
-                }
-                if ui.button("Abrir no navegador").clicked() {
-                    open = true;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::ghost_button(ui, p, "Abrir no navegador", true).clicked() {
+                        open = true;
+                    }
+                    if theme::ghost_button(ui, p, "Ler a página", true).clicked() {
+                        go = true;
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut b.input).hint_text("Digite um endereço, por exemplo example.com").desired_width(ui.available_width()).margin(theme::FIELD));
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                });
             });
             ui.label(egui::RichText::new("As páginas aparecem como texto para ler. Use \"Abrir no navegador\" para a página completa.").color(p.muted).size(12.0));
             ui.add_space(6.0);

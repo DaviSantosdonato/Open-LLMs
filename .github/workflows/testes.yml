@@ -26,7 +26,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go vet ./...
+      # no Windows o vet reclama do endereco que o sistema devolve ao abrir a
+      # IA na memoria (gguf/mmap_windows.go), que e uso certo
+      - run: go vet ${{ runner.os == 'Windows' && '-unsafeptr=false' || '' }} ./...
       - run: go test ./...
       - name: Motor de Windows para experimentar
         if: runner.os == 'Windows'

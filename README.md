@@ -75,7 +75,7 @@ Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em
 
 O que dá para fazer nele:
 
-- **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser.
+- **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
 - **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
 - **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.

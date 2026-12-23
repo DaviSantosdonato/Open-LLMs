@@ -2168,10 +2168,11 @@ impl App {
                                 p.accent,
                             );
                         }
-                        ui.painter().text(
+                        theme::line(
+                            ui,
                             pos2(rect.left() + 50.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            truncate(title, 25),
+                            r.right() - 12.0 - (rect.left() + 50.0),
+                            title,
                             body(14.0),
                             p.text,
                         );
@@ -3639,12 +3640,7 @@ impl App {
         let mut para = String::new();
         let flush = |ui: &mut egui::Ui, para: &mut String| {
             if !para.trim().is_empty() {
-                let text = unbox(&para.trim_end().replace("**", ""));
-                ui.add(
-                    egui::Label::new(egui::RichText::new(text).color(p.text).size(15.5))
-                        .wrap()
-                        .selectable(true),
-                );
+                crate::md::text(ui, p, &unbox(para.trim_end()), body(15.5), p.text);
                 ui.add_space(4.0);
             }
             para.clear();
@@ -3796,33 +3792,61 @@ impl App {
                 ui.add_space(6.0);
                 continue;
             }
-            if let Some(h) = t
-                .strip_prefix("### ")
-                .or_else(|| t.strip_prefix("## "))
-                .or_else(|| t.strip_prefix("# "))
-            {
+            let level = t.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&level) && t[level..].starts_with(' ') {
                 flush(ui, &mut para);
-                let size = if t.starts_with("# ") {
-                    20.0
-                } else if t.starts_with("## ") {
-                    18.0
-                } else {
-                    16.5
-                };
-                ui.label(
-                    egui::RichText::new(h.replace("**", ""))
-                        .font(strong(size))
-                        .color(p.text_strong),
-                );
+                let size = [20.0, 18.0, 16.5, 15.5][level.min(4) - 1];
+                ui.add_space(4.0);
+                crate::md::text(ui, p, t[level..].trim(), strong(size), p.text_strong);
                 ui.add_space(2.0);
                 continue;
             }
-            if let Some(b) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-                para.push_str(&format!(
-                    "{}•  {}\n",
-                    " ".repeat((line.len() - t.len()).min(8)),
-                    b
-                ));
+            if t.len() > 2
+                && ["---", "***", "___"].iter().any(|r| t.starts_with(r))
+                && t.chars()
+                    .all(|c| c == t.chars().next().unwrap_or(' ') || c == ' ')
+            {
+                flush(ui, &mut para);
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                continue;
+            }
+            if let Some(tb) = crate::md::table(line, &mut lines) {
+                flush(ui, &mut para);
+                ui.add_space(2.0);
+                crate::md::show_table(ui, p, &tb, 14.0);
+                ui.add_space(8.0);
+                continue;
+            }
+            if t.starts_with('>') {
+                flush(ui, &mut para);
+                let strip = |l: &str| {
+                    let l = l.trim_start().trim_start_matches('>');
+                    l.strip_prefix(' ').unwrap_or(l).to_string()
+                };
+                let mut q = vec![strip(t)];
+                while let Some(l) = lines.next_if(|l| l.trim_start().starts_with('>')) {
+                    q.push(strip(l));
+                }
+                crate::md::quote(ui, p, &q.join("\n"), body(15.5));
+                ui.add_space(4.0);
+                continue;
+            }
+            if let Some((indent, mark, text)) = crate::md::item(line) {
+                flush(ui, &mut para);
+                // as linhas recuadas seguintes sao do mesmo item
+                let mut text = unbox(text);
+                while let Some(l) = lines.next_if(|l| {
+                    l.starts_with("  ")
+                        && !l.trim().is_empty()
+                        && !l.trim_start().starts_with("```")
+                        && crate::md::item(l).is_none()
+                }) {
+                    text.push('\n');
+                    text.push_str(l.trim());
+                }
+                crate::md::list_item(ui, p, indent, &mark, &text, body(15.5));
                 continue;
             }
             if t.is_empty() {
@@ -3848,11 +3872,10 @@ impl App {
             || self.terms.values().any(|t| t.running)
             || self.conv.state.lock().unwrap().running
             || !self.streams.is_empty()
-            || self
-                .st
-                .sessions
-                .iter()
-                .any(|s| self.has_open_commands(s.id));
+            // um comando que so espera a aprovacao da pessoa nao segura a foto
+            || self.st.sessions.iter().any(|s| self.running_command(s.id))
+            || (std::env::args().any(|a| a == "--enviar")
+                && self.st.sessions.iter().any(|s| self.has_open_commands(s.id)));
         let connecting = self
             .mcp_status
             .values()

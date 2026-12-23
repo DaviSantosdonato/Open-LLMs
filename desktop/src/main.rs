@@ -10,6 +10,7 @@ mod images;
 mod llm;
 mod mcp;
 mod mcp_auth;
+mod md;
 #[cfg(test)]
 mod medir;
 mod model;

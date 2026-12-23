@@ -351,9 +351,9 @@ impl App {
         egui::Frame::new()
             .inner_margin(Margin {
                 left: 40,
-                right: 40,
+                right: 0,
                 top: 28,
-                bottom: 20,
+                bottom: 2,
             })
             .show(ui, |ui| {
                 ui.label(
@@ -372,6 +372,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() - 40.0);
                         if self.brain.simple {
                             self.train_simple(ui, p);
                         } else {
@@ -466,7 +467,7 @@ impl App {
                         }
                     });
                 let w = (ui.available_width() - 110.0).max(160.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut b.prompt).hint_text("Escreva uma mensagem para a IA").desired_width(w));
+                let r = ui.add(egui::TextEdit::singleline(&mut b.prompt).margin(theme::FIELD).hint_text("Escreva uma mensagem para a IA").desired_width(w));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if b.running {
                     if theme::ghost_button(ui, p, "Parar", true).clicked() {
@@ -523,9 +524,9 @@ impl App {
                 for (name, text, hint) in [(&mut b.a_name, &mut b.a, "jeito A"), (&mut b.b_name, &mut b.b, "jeito B")] {
                     ui.vertical(|ui| {
                         ui.set_width(half);
-                        ui.add(egui::TextEdit::singleline(name).hint_text(format!("Nome do {hint} (ex.: Formal)")).desired_width(half));
+                        ui.add(egui::TextEdit::singleline(name).margin(theme::FIELD).hint_text(format!("Nome do {hint} (ex.: Formal)")).desired_width(half));
                         ui.add_space(4.0);
-                        ui.add(egui::TextEdit::multiline(text).hint_text("Exemplos, um por linha").desired_rows(5).desired_width(half));
+                        ui.add(egui::TextEdit::multiline(text).margin(theme::FIELD).hint_text("Exemplos, um por linha").desired_rows(5).desired_width(half));
                     });
                 }
             });

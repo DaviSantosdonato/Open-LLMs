@@ -441,6 +441,8 @@ pub mod ic {
     pub const STAR: char = '\u{E734}';
     pub const TRAIN: char = '\u{E7BE}';
     pub const CONVERT: char = '\u{E8AB}';
+    pub const UP: char = '\u{E74A}';
+    pub const DOWN: char = '\u{E74B}';
 }
 
 /// Phosphor (licenca MIT), no Mac e no Linux, onde a fonte da Segoe nao existe.
@@ -486,6 +488,8 @@ pub mod ic {
     pub const STAR: char = '\u{E46A}';
     pub const TRAIN: char = '\u{E762}';
     pub const CONVERT: char = '\u{E094}';
+    pub const UP: char = '\u{E08E}';
+    pub const DOWN: char = '\u{E03E}';
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {
@@ -536,6 +540,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
+        s.visuals.slider_trailing_fill = true;
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 30.0;
@@ -665,6 +670,69 @@ pub fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Respons
     );
     ui.painter()
         .galley(r.center() - galley.size() / 2.0, galley, p.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Uma linha de texto que termina em "…" quando nao cabe na largura.
+pub fn line(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, font: FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+    let g = ui.fonts(|f| f.layout_job(job));
+    ui.painter()
+        .galley(at - egui::vec2(0.0, g.size().y / 2.0), g, color);
+}
+
+/// Uma opcao entre varias (bolinha), com contorno que aparece nos dois temas.
+pub fn radio<T: PartialEq>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    now: &mut T,
+    value: T,
+    text: &str,
+    hint: &str,
+) -> egui::Response {
+    let on = *now == value;
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.into(), body(14.0), p.text_strong);
+    let room = (ui.available_width() - g.size().x - 40.0).max(80.0);
+    let h = ui.painter().layout(hint.into(), body(13.5), p.muted, room);
+    let extra = if hint.is_empty() {
+        0.0
+    } else {
+        h.size().x + 10.0
+    };
+    let size = Vec2::new(
+        28.0 + g.size().x + extra,
+        h.size().y.max(g.size().y).max(18.0) + 12.0,
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() && !on {
+        *now = value;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, text));
+    let c = egui::pos2(rect.left() + 9.0, rect.center().y);
+    let ring = if on {
+        p.primary
+    } else if resp.hovered() || resp.has_focus() {
+        p.text3
+    } else {
+        p.border_strong
+    };
+    ui.painter()
+        .circle_stroke(c, 8.0, Stroke::new(if on { 2.0_f32 } else { 1.5 }, ring));
+    if on {
+        ui.painter().circle_filled(c, 4.0, p.primary);
+    }
+    let x = rect.left() + 28.0;
+    ui.painter().galley(
+        egui::pos2(x + g.size().x + 10.0, rect.center().y - h.size().y / 2.0),
+        h,
+        p.muted,
+    );
+    ui.painter()
+        .galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, p.text);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
