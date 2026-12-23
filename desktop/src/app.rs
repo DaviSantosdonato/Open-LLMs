@@ -1,6 +1,7 @@
 //! A janela: barra de titulo, menu lateral, a tela de nova sessao, as sessoes e o chat do agente.
 use crate::agent::{
-    agent_system, chat_history, drop_images, reply_commands, run_step, tool_report,
+    agent_system, chat_history, drop_images, reply_commands, run_step, seen_files, think_tokens,
+    tool_message,
 };
 use crate::attach::{self, Read};
 use crate::engine::{self, CatModel, EngineEvent};
@@ -1272,7 +1273,13 @@ impl App {
             if !self.st.memory_auto {
                 ol.insert("memoria_auto".into(), false.into());
             }
-            ol.insert("pensar".into(), self.st.think.tokens().into());
+            let msgs = self
+                .st
+                .session(sid)
+                .map(|s| s.messages.as_slice())
+                .unwrap_or_default();
+            let think = think_tokens(self.st.think, self.st.mode, msgs);
+            ol.insert("pensar".into(), think.into());
             // so as perguntas da pessoa consultam os documentos, nao os
             // resultados que o agente recebe
             let asked = self
@@ -1284,7 +1291,7 @@ impl App {
             if self.docs_on() && asked && extra.is_none() {
                 ol.insert("documentos".into(), serde_json::json!(["*"]));
                 // com a resposta nos trechos, pensar muito so demora
-                if self.st.think == Think::Short {
+                if self.st.think == Think::Short && think != 0 {
                     ol.insert("pensar".into(), 128.into());
                 }
             }
@@ -1452,6 +1459,11 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let seen = self
+            .st
+            .session(sid)
+            .map(|s| seen_files(&s.messages[s.context_start.min(s.messages.len())..]))
+            .unwrap_or_default();
         std::thread::spawn(move || {
             for (i, kind, cmd) in todo {
                 if stop.load(Ordering::Relaxed) {
@@ -1469,6 +1481,9 @@ impl App {
                 let run = std::panic::AssertUnwindSafe(|| {
                     match kind.as_str() {
                         "web" => {
+                            if let Some(why) = tools::not_a_page(&dir, &cmd) {
+                                return why;
+                            }
                             // a pagina tambem aparece no painel Navegador da sessao
                             let url = tools::normalize_url(&cmd);
                             let page = tools::read_page(&url);
@@ -1487,7 +1502,7 @@ impl App {
                             });
                             out
                         }
-                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read, &stop),
+                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read, &seen, &stop),
                     }
                 });
                 let out = std::panic::catch_unwind(run)
@@ -1514,13 +1529,14 @@ impl App {
                     .any(|c| matches!(c.status, CmdStatus::Waiting | CmdStatus::Running));
                 if !open && !m.followed_up && !m.commands.is_empty() {
                     m.followed_up = true;
-                    report = Some(tool_report(&m.commands));
+                    report = Some(m.commands.clone());
                 }
             }
         }
         if let Some(r) = report {
             if let Some(s) = self.st.session_mut(sid) {
-                s.messages.push(Message::new(Role::Tool, r));
+                let m = tool_message(&r, &s.messages);
+                s.messages.push(m);
             }
             let n = self.steps.entry(sid).or_insert(0);
             *n += 1;
@@ -3810,7 +3826,7 @@ impl App {
                 let mut file_path = String::new();
                 if let Some((kind, text)) = &block {
                     lang = kind.clone();
-                    if kind == "arquivo" || kind == "mcp" {
+                    if matches!(kind.as_str(), "arquivo" | "acrescentar" | "mcp") {
                         let (path, content) = text.split_once('\n').unwrap_or((text, ""));
                         file_path = path.to_string();
                         code = content.to_string();
@@ -3841,7 +3857,10 @@ impl App {
                             let label = match (is_run, lang.as_str()) {
                                 (true, "web") => "Abrir página".to_string(),
                                 (true, "busca") => "Pesquisar na web".to_string(),
-                                (true, "arquivo") => format!("Criar arquivo · {file_path}"),
+                                (true, "arquivo") => format!("Gravar arquivo · {file_path}"),
+                                (true, "acrescentar") => {
+                                    format!("Acrescentar no fim · {file_path}")
+                                }
                                 (true, "mcp") => format!("Ferramenta MCP · {file_path}"),
                                 (true, "skill") => format!("Ler a skill · {file_path}"),
                                 (true, _) => "Comando".to_string(),

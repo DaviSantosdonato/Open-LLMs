@@ -2,7 +2,7 @@
 //! as instrucoes, a conversa que vai para a IA, os comandos da resposta,
 //! cada passo e o relatorio que volta para ela.
 use crate::llm::ChatMsg;
-use crate::model::{extract_commands, AgentMode, CmdStatus, Command, Message, Role};
+use crate::model::{extract_commands, AgentMode, CmdStatus, Command, Message, Role, Think};
 use crate::{images, mcp, skills, tools};
 use std::path::Path;
 
@@ -77,7 +77,7 @@ pub fn reply_commands(content: &str, mode: AgentMode) -> Vec<Command> {
     let runs = mode.runs_commands();
     extract_commands(content)
         .into_iter()
-        .filter(|(k, _)| runs || (k != "run" && k != "arquivo"))
+        .filter(|(k, _)| runs || !matches!(k.as_str(), "run" | "arquivo" | "acrescentar"))
         .map(|(kind, cmd)| Command {
             cmd,
             status: CmdStatus::Waiting,
@@ -87,7 +87,7 @@ pub fn reply_commands(content: &str, mode: AgentMode) -> Vec<Command> {
 }
 
 /// Faz um passo (menos abrir pagina, que o app tambem mostra no painel).
-/// `read`: skills ja lidas nesta conversa.
+/// `read`: skills ja lidas nesta conversa; `seen`: o que diz `seen_files`.
 pub fn run_step(
     kind: &str,
     cmd: &str,
@@ -95,11 +95,19 @@ pub fn run_step(
     reg: &mcp::Registry,
     sk: &[skills::Skill],
     read: &[String],
+    seen: &str,
     stop: &std::sync::atomic::AtomicBool,
 ) -> String {
     match kind {
-        "busca" => tools::web_search(cmd),
-        "arquivo" => tools::write_file(dir, cmd),
+        "busca" => match tools::local_search(dir, cmd, seen) {
+            Some(why) => why,
+            None => tools::web_search(cmd),
+        },
+        "acrescentar" => tools::append_file(dir, cmd),
+        "arquivo" => match tools::unread(dir, cmd, seen) {
+            Some(why) => why,
+            None => tools::write_file(dir, cmd),
+        },
         "mcp" => mcp::call(reg, cmd),
         "skill" => match sk.iter().find(|s| s.name == cmd.trim()) {
             Some(s) if read.contains(&s.name) => format!(
@@ -117,7 +125,77 @@ pub fn run_step(
                 }
             ),
         },
-        _ => tools::run_until(cmd, dir, tools::CMD_LIMIT, stop),
+        _ => {
+            let mut out = tools::run_until(cmd, dir, tools::CMD_LIMIT, stop);
+            if tools::missing_file(&out) {
+                out.push_str(&format!(
+                    "\nNa pasta de trabalho tem: {}",
+                    tools::listing(dir)
+                ));
+            }
+            out
+        }
+    }
+}
+
+/// O que mostra quais arquivos a IA ja viu nesta conversa: os comandos feitos
+/// e os anexos da pessoa.
+pub fn seen_files(messages: &[Message]) -> String {
+    let mut out = String::new();
+    for m in messages {
+        match m.role {
+            Role::User => out.push_str(&m.context),
+            Role::Tool => {
+                for l in m.content.lines() {
+                    if l.starts_with("$ ") || l.starts_with("[arquivo ") {
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
+const REPEATED: &str = "[repetido]";
+
+/// O resultado dos passos como mensagem. Se for igual a um que a IA ja
+/// recebeu depois do ultimo pedido da pessoa, avisa: as pequenas ficam
+/// tentando a mesma coisa sem parar.
+pub fn tool_message(commands: &[Command], messages: &[Message]) -> Message {
+    let mut r = tool_report(commands);
+    let again = messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != Role::User)
+        .any(|m| m.role == Role::Tool && m.content.split(REPEATED).next() == Some(r.as_str()));
+    if again {
+        r.push_str(REPEATED);
+        r.push_str(" Você já fez exatamente isso e o resultado foi o mesmo. Não repita: descubra por que não deu certo e tente de outro jeito, ou responda com o que já sabe.");
+    }
+    Message::new(Role::Tool, r)
+}
+
+/// Quanto a IA pensa antes do proximo passo do agente. Com "um pouco", ela
+/// age direto, que e bem mais rapido, e so para para pensar quando um passo
+/// deu errado ou se repetiu.
+pub fn think_tokens(think: Think, mode: AgentMode, messages: &[Message]) -> i64 {
+    if think != Think::Short || !mode.runs_commands() {
+        return think.tokens();
+    }
+    let stuck = messages.last().is_some_and(|m| {
+        m.role == Role::Tool
+            && (m.content.contains(REPEATED)
+                || m.content.contains("[código de saída")
+                || m.content.contains("\nNão "))
+    });
+    if stuck {
+        think.tokens()
+    } else {
+        0
     }
 }
 
@@ -130,7 +208,9 @@ pub fn tool_report(commands: &[Command]) -> String {
                 let head = match c.kind.as_str() {
                     "web" => format!("[página {}]", c.cmd),
                     "busca" => format!("[busca: {}]", c.cmd),
-                    "arquivo" => format!("[arquivo {}]", c.cmd.lines().next().unwrap_or("")),
+                    "arquivo" | "acrescentar" => {
+                        format!("[arquivo {}]", c.cmd.lines().next().unwrap_or(""))
+                    }
                     "mcp" => format!("[ferramenta {}]", c.cmd.lines().next().unwrap_or("")),
                     "skill" => format!("[skill {}]", c.cmd),
                     _ => format!("$ {}", c.cmd),
@@ -152,6 +232,34 @@ pub fn tool_report(commands: &[Command]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avisa_a_repeticao_e_so_entao_pensa() {
+        let cmd = |out: &str| Command {
+            kind: "run".into(),
+            cmd: "conta".into(),
+            status: CmdStatus::Done(out.into()),
+        };
+        let think = |m: &[Message]| think_tokens(Think::Short, AgentMode::Code, m);
+        let mut msgs = vec![Message::new(Role::User, "some")];
+        assert_eq!(think(&msgs), 0);
+        assert_eq!(think_tokens(Think::Short, AgentMode::Ask, &msgs), 512);
+        assert_eq!(think_tokens(Think::Free, AgentMode::Code, &msgs), -1);
+        for again in [false, true, true] {
+            msgs.push(Message::new(Role::Assistant, "vou contar"));
+            let m = tool_message(&[cmd("0")], &msgs);
+            assert_eq!(m.content.contains("Não repita"), again);
+            msgs.push(m);
+            assert_eq!(think(&msgs), if again { 512 } else { 0 });
+        }
+        // um pedido novo comeca do zero
+        msgs.push(Message::new(Role::User, "de novo"));
+        assert!(!tool_message(&[cmd("0")], &msgs)
+            .content
+            .contains("Não repita"));
+        msgs.push(tool_message(&[cmd("x\n[código de saída 2]")], &msgs));
+        assert_eq!(think(&msgs), 512);
+    }
 
     #[test]
     fn imagens_na_conversa() {

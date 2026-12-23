@@ -7,7 +7,7 @@
 //! (guarda cada conversa e um resultados.jsonl), OPEN_LLMS_MEDIR_PENSAR=512
 //! (tokens de raciocinio) e OPEN_LLMS_MEDIR_COM=llama.cpp
 //! (a mesma IA pelo llama.cpp, que le o pedido mais rapido).
-use crate::agent::{agent_system, chat_history, reply_commands, run_step, tool_report};
+use crate::agent::{agent_system, chat_history, reply_commands, run_step};
 use crate::llm::{self, ChatRequest, LlmEvent};
 use crate::model::{AgentMode, CmdStatus, Message, Prompts, Role};
 use std::path::{Path, PathBuf};
@@ -200,7 +200,7 @@ fn perguntar(
             "pensar": std::env::var("OPEN_LLMS_MEDIR_PENSAR")
                 .ok()
                 .and_then(|n| n.parse().ok())
-                .unwrap_or(crate::model::Think::default().tokens()),
+                .unwrap_or_else(|| crate::agent::think_tokens(Default::default(), AgentMode::Code, msgs)),
             "sem_memoria": true,
         }})),
         api_key: String::new(),
@@ -281,7 +281,12 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
         r.passos += 1;
         r.comandos += cmds.len();
         for c in cmds.iter_mut() {
-            let out = if c.kind == "web" {
+            let out = if let Some(why) = (c.kind == "web")
+                .then(|| crate::tools::not_a_page(dir, &c.cmd))
+                .flatten()
+            {
+                why
+            } else if c.kind == "web" {
                 match crate::tools::read_page(&crate::tools::normalize_url(&c.cmd)) {
                     Ok((title, text)) => {
                         format!("Título: {title}\n\n{}", crate::tools::clip(&text, 12_000))
@@ -296,14 +301,15 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
                     &Default::default(),
                     &[],
                     &[],
+                    &crate::agent::seen_files(&msgs),
                     &AtomicBool::new(false),
                 )
             };
             c.status = CmdStatus::Done(out);
         }
-        let rep = tool_report(&cmds);
-        log.push_str(&format!("\n## resultado\n{rep}\n"));
-        msgs.push(Message::new(Role::Tool, rep));
+        let rep = crate::agent::tool_message(&cmds, &msgs);
+        log.push_str(&format!("\n## resultado\n{}\n", rep.content));
+        msgs.push(rep);
     }
     r.segundos = start.elapsed().as_secs_f64();
     r.ok = (t.conferir)(dir, &last);

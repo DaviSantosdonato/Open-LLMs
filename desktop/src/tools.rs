@@ -306,9 +306,8 @@ fn inside(dir: &Path, path: &str) -> Option<String> {
     same.then(|| rest.to_string())
 }
 
-/// Grava um arquivo do agente ("caminho\nconteudo") dentro da pasta de trabalho.
-/// Caminho que saia da pasta e recusado.
-pub fn write_file(dir: &Path, spec: &str) -> String {
+/// Separa "caminho\nconteudo". Caminho que saia da pasta de trabalho e recusado.
+fn target<'a>(dir: &Path, spec: &'a str) -> Result<(String, std::path::PathBuf, &'a str), String> {
     let (rel, content) = spec.split_once('\n').unwrap_or((spec, ""));
     let rel = rel.trim().replace('\\', "/");
     let rel = inside(dir, &rel).unwrap_or(rel);
@@ -323,9 +322,60 @@ pub fn write_file(dir: &Path, spec: &str) -> String {
             )
         });
     if rel.is_empty() || escapes {
-        return format!("Não gravei {rel}: o arquivo precisa ficar dentro da pasta de trabalho (caminho relativo, sem ..).");
+        return Err(format!("Não gravei {rel}: o arquivo precisa ficar dentro da pasta de trabalho (caminho relativo, sem ..)."));
     }
     let path = dir.join(&rel);
+    Ok((rel, path, content))
+}
+
+/// Acrescenta no fim de um arquivo, sem mexer no que ja tem.
+pub fn append_file(dir: &Path, spec: &str) -> String {
+    let (rel, path, content) = match target(dir, spec) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if !path.exists() {
+        return write_file(dir, spec);
+    }
+    let old = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return format!("Não consegui ler {rel}: {e}"),
+    };
+    // segue o fim de linha do arquivo (o Bloco de Notas usa CRLF)
+    let nl = if old.windows(2).any(|w| w == b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut add = String::new();
+    if !old.is_empty() && !old.ends_with(b"\n") {
+        add.push_str(nl);
+    }
+    // um titulo de Markdown precisa de uma linha em branco antes
+    let gap = old.ends_with(b"\n\n") || old.ends_with(b"\r\n\r\n") || old.is_empty();
+    if content.starts_with('#') && rel.to_lowercase().ends_with(".md") && !gap {
+        add.push_str(nl);
+    }
+    for l in content.lines() {
+        add.push_str(l);
+        add.push_str(nl);
+    }
+    let r = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, add.as_bytes()));
+    match r {
+        Ok(()) => format!("Acrescentei no fim de {rel}. O resto não mudou."),
+        Err(e) => format!("Não consegui gravar {rel}: {e}"),
+    }
+}
+
+/// Grava um arquivo do agente ("caminho\nconteudo") dentro da pasta de trabalho.
+pub fn write_file(dir: &Path, spec: &str) -> String {
+    let (rel, path, content) = match target(dir, spec) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return format!("Não consegui criar a pasta de {rel}: {e}");
@@ -347,6 +397,90 @@ pub fn write_file(dir: &Path, spec: &str) -> String {
         }
         Err(e) => format!("Não consegui gravar {rel}: {e}"),
     }
+}
+
+/// Protege os arquivos da pessoa: a IA so reescreve um que ja viu nesta
+/// conversa (`seen`). Senao, recebe o conteudo em vez de gravar por cima.
+pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
+    let rel = spec.lines().next().unwrap_or("").trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
+    let path = dir.join(&rel);
+    let name = path.file_name()?.to_str()?;
+    let old = std::fs::read(&path).ok()?;
+    if old.is_empty() || seen.contains(name) {
+        return None;
+    }
+    let old = String::from_utf8_lossy(&old);
+    Some(format!(
+        "Não mudei {rel}: ele já existe e você ainda não tinha lido. Nada foi gravado. O conteúdo dele é:\n\n{}\n\nO bloco `arquivo` troca o arquivo inteiro: se for reescrever, mande tudo o que deve continuar nele. Para só acrescentar no fim, use o bloco `acrescentar {rel}`.",
+        clip(old.trim_end(), 8_000)
+    ))
+}
+
+/// Uma pesquisa que cita um arquivo da pasta que a IA ainda nao leu: a
+/// resposta esta no arquivo, e o assunto dele nao precisa ir para a internet.
+pub fn local_search(dir: &Path, query: &str, seen: &str) -> Option<String> {
+    let f = query
+        .split(|c: char| c.is_whitespace() || "\"'`,;()".contains(c))
+        .map(|w| w.trim_end_matches(['.', '?', '!', ':']))
+        .find(|w| w.contains('.') && !seen.contains(w) && dir.join(w).is_file())?;
+    Some(format!("Não pesquisei: {f} é um arquivo desta pasta, não da internet. Leia ele antes:\n```run\ncat \"{f}\"\n```"))
+}
+
+/// Se a IA pediu um arquivo do PC como se fosse uma pagina, diz como ler.
+pub fn not_a_page(dir: &Path, url: &str) -> Option<String> {
+    let u = url.trim().lines().next().unwrap_or("").trim();
+    let u = u.strip_prefix("/file ").unwrap_or(u);
+    let u = u.strip_prefix("file://").unwrap_or(u).trim();
+    let local = u.starts_with(['/', '.', '~', '\\'])
+        || u.get(1..3).is_some_and(|x| x == ":\\" || x == ":/")
+        || (!u.is_empty() && !u.contains("://") && dir.join(u).exists());
+    local.then(|| {
+        format!("Isto é um arquivo deste PC, não uma página da internet. Para ler, escreva:\n```run\ncat \"{u}\"\n```\nNa pasta de trabalho tem: {}", listing(dir))
+    })
+}
+
+/// A saida diz que um arquivo nao existe (sh, Python, Node e PowerShell).
+pub fn missing_file(out: &str) -> bool {
+    [
+        "No such file",
+        "Cannot find module",
+        "PathNotFound",
+        "FileNotFoundError",
+        "cannot access",
+    ]
+    .iter()
+    .any(|s| out.contains(s))
+}
+
+/// Os nomes da pasta, para a IA nao precisar adivinhar.
+pub fn listing(dir: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            let d = e.file_type().is_ok_and(|t| t.is_dir());
+            if d {
+                n + "/"
+            } else {
+                n
+            }
+        })
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    let more = names.len().saturating_sub(40);
+    names.truncate(40);
+    if names.is_empty() {
+        return "nada (está vazia)".into();
+    }
+    let mut s = names.join(", ");
+    if more > 0 {
+        s.push_str(&format!(" e mais {more}"));
+    }
+    s
 }
 
 /// Downloads a page and turns it into readable text: (title, text).
@@ -597,6 +731,45 @@ pub fn web_search(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nao_reescreve_um_arquivo_que_a_ia_nao_leu() {
+        let d = std::env::temp_dir().join(format!("open-llms-visto-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("nomes.txt"), "Zeca\nAna\n").unwrap();
+        let spec = "nomes.txt\ninventado";
+        assert!(unread(&d, spec, "").unwrap().contains("Zeca\nAna"));
+        let full = format!("{}\ninventado", d.join("nomes.txt").display());
+        assert!(unread(&d, &full, "").is_some());
+        assert!(unread(&d, spec, "$ cat nomes.txt\n").is_none());
+        assert!(unread(&d, "novo.txt\nx", "").is_none());
+
+        assert!(local_search(&d, "ordem dos nomes.txt?", "")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
+        assert!(local_search(&d, "nomes.txt", "$ cat nomes.txt").is_none());
+        assert!(local_search(&d, "preço do dólar. hoje", "").is_none());
+
+        assert!(append_file(&d, "nomes.txt\nBia").contains("Acrescentei"));
+        let now = std::fs::read_to_string(d.join("nomes.txt")).unwrap();
+        assert_eq!(now, "Zeca\nAna\nBia\n");
+        std::fs::write(d.join("a.md"), "x\r\ny").unwrap();
+        append_file(&d, "a.md\n## Fim\nz");
+        let now = std::fs::read_to_string(d.join("a.md")).unwrap();
+        assert_eq!(now, "x\r\ny\r\n\r\n## Fim\r\nz\r\n");
+        assert!(append_file(&d, "../fora.txt\nx").contains("Não gravei"));
+
+        assert!(not_a_page(&d, "nomes.txt")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
+        assert!(not_a_page(&d, "/file /tmp/x.py")
+            .unwrap()
+            .contains("cat \"/tmp/x.py\""));
+        assert!(not_a_page(&d, "C:\\a\\b.txt").is_some());
+        assert!(not_a_page(&d, "exemplo.com/a").is_none());
+        assert!(not_a_page(&d, "https://exemplo.com").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn le_resultados_da_busca() {

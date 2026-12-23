@@ -98,9 +98,17 @@ fn run_kind() -> String {
 
 /// Os blocos que o agente usa para agir.
 /// Sobe quando os textos padrao do agente mudam.
-pub const PROMPTS_VERSION: u32 = 2;
+pub const PROMPTS_VERSION: u32 = 3;
 
-pub const TOOL_BLOCKS: [&str; 6] = ["run", "arquivo", "web", "busca", "mcp", "skill"];
+pub const TOOL_BLOCKS: [&str; 7] = [
+    "run",
+    "arquivo",
+    "acrescentar",
+    "web",
+    "busca",
+    "mcp",
+    "skill",
+];
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Message {
@@ -263,7 +271,7 @@ pub struct Prompts {
 impl Default for Prompts {
     fn default() -> Self {
         let web = "Você também tem acesso à internet.\n\nPara pesquisar, escreva o que procurar num bloco de código cuja linguagem é `busca`, exatamente assim:\n```busca\npreço do dólar hoje\n```\n\nPara ler uma página, escreva o endereço num bloco de código cuja linguagem é `web`, exatamente assim:\n```web\nhttps://example.com\n```\n\nSempre com as três crases antes e depois. O app te devolve os resultados ou o texto da página; espere por eles antes de responder.";
-        let tools = format!("Você trabalha na pasta do usuário com duas ferramentas.\n\nPara criar ou reescrever um arquivo, escreva o conteúdo inteiro num bloco cuja linguagem é `arquivo` seguida do caminho, exatamente assim:\n```arquivo ola.py\nprint(\"olá\")\n```\n\nPara rodar um comando de terminal, escreva o comando sozinho num bloco cuja linguagem é `run`, por exemplo:\n```run\npython ola.py\n```\n\nUse as ferramentas em vez de só mostrar o código: só o que estiver nesses blocos acontece de verdade. O app mostra cada passo ao usuário, faz se ele aprovar e te devolve o resultado. Faça um passo de cada vez e espere a saída antes de seguir. Quando terminar a tarefa, responda sem blocos `run` nem `arquivo`. {web}");
+        let tools = format!("Você trabalha na pasta do usuário com estas ferramentas.\n\nPara criar ou reescrever um arquivo, escreva o conteúdo inteiro num bloco cuja linguagem é `arquivo` seguida do caminho, exatamente assim:\n```arquivo ola.py\nprint(\"olá\")\n```\n\nO bloco `arquivo` troca o arquivo inteiro. Para só acrescentar texto no fim de um arquivo que já existe, use a linguagem `acrescentar`:\n```acrescentar notas.txt\nmais uma linha\n```\n\nPara rodar um comando de terminal, escreva o comando sozinho num bloco cuja linguagem é `run`, por exemplo:\n```run\npython ola.py\n```\n\nOs arquivos do usuário ficam nesta pasta, não na internet. Para ver a pasta, rode `ls`; para ler um arquivo, rode `cat nome-do-arquivo`. Leia o arquivo antes de mexer nele ou de responder sobre ele, e nunca invente o que tem dentro.\n\nUse as ferramentas em vez de só mostrar o código: só o que estiver nesses blocos acontece de verdade. O app mostra cada passo ao usuário, faz se ele aprovar e te devolve o resultado. Faça um passo de cada vez e espere a saída antes de seguir. Quando terminar a tarefa, responda sem esses blocos. {web}");
         Prompts {
             code: format!("Você é o Open-LLMs, um agente de programação cuidadoso trabalhando na pasta do usuário. Escreva, altere e rode código para concluir a tarefa. Responda em português do Brasil. {tools}"),
             plan: format!("Você é o Open-LLMs no modo Planejar. Estude o pedido e proponha um plano claro e numerado dos passos que faria. Não rode comandos nem altere arquivos; termine com o plano. Responda em português do Brasil. {web}"),
@@ -580,7 +588,7 @@ pub fn tool_block(fence: &str, body: &[&str]) -> Option<(String, String)> {
         }
         return tool_block(&format!("arquivo {path}"), &body[first + 1..]);
     }
-    if lang == "arquivo" {
+    if lang == "arquivo" || lang == "acrescentar" {
         let mut body: Vec<&str> = body.to_vec();
         let mut path = rest.to_string();
         if path.is_empty() {
@@ -686,6 +694,8 @@ mod tests_estado {
         assert_eq!(b[0], ("arquivo".into(), "ola.py\n    print('olá')".into()));
         assert_eq!(b[1], ("run".into(), "python ola.py".into()));
         assert_eq!(b[2], ("arquivo".into(), "src/a.txt\noi".into()));
+        let b = extract_commands("```acrescentar a.md\n\n## Fim\n```");
+        assert_eq!(b, [("acrescentar".into(), "a.md\n\n## Fim".into())]);
         // bloco comum com "arquivo nome" na primeira linha (erro comum de IA pequena)
         let t = "```\narquivo ola.py\nprint(\"Olá, mundo!\")\n```\n```python\narquivo: b.py\nx = 1\n```\n```\nnao e arquivo\n```";
         let b = extract_commands(t);
