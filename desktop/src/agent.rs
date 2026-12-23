@@ -177,6 +177,21 @@ pub fn seen_files(messages: &[Message]) -> String {
     out
 }
 
+const NOT_RUN: &str = "[aviso] O bloco `bash` não foi rodado: é só texto. Para rodar um comando, escreva ele num bloco cuja linguagem é `run`.";
+
+/// A resposta tem um comando no bloco errado, que o app nao roda.
+fn shell_block(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim().to_lowercase();
+        l.strip_prefix("```").is_some_and(|x| {
+            matches!(
+                x,
+                "bash" | "sh" | "shell" | "powershell" | "cmd" | "console"
+            )
+        })
+    })
+}
+
 const REPEATED: &str = "[repetido]";
 
 /// O resultado dos passos como mensagem. Se for igual a um que a IA ja
@@ -184,6 +199,11 @@ const REPEATED: &str = "[repetido]";
 /// tentando a mesma coisa sem parar.
 pub fn tool_message(commands: &[Command], messages: &[Message]) -> Message {
     let mut r = tool_report(commands);
+    let last = messages.last().map_or("", |m| m.content.as_str());
+    if shell_block(last) {
+        r.push_str(NOT_RUN);
+        r.push_str("\n\n");
+    }
     let again = messages
         .iter()
         .rev()
@@ -225,11 +245,17 @@ pub fn unfinished(mode: AgentMode, messages: &[Message]) -> Option<Message> {
             verbs.iter().any(|x| next.starts_with(x))
         })
     });
-    let nudged = messages
+    let mut tools = messages
         .iter()
         .rev()
         .take_while(|m| m.role != Role::User)
-        .any(|m| m.role == Role::Tool && m.content.starts_with(NUDGE));
+        .filter(|m| m.role == Role::Tool)
+        .peekable();
+    // so mostrou o comando, sem ter feito nada ainda
+    if tools.peek().is_none() && shell_block(&last.content) {
+        return Some(Message::new(Role::Tool, NOT_RUN));
+    }
+    let nudged = tools.any(|m| m.content.starts_with(NUDGE));
     (promised && !nudged).then(|| {
         Message::new(Role::Tool, format!("{NUDGE} nada foi feito, porque faltou o bloco da ferramenta. Escreva o bloco agora ou responda ao pedido."))
     })
@@ -326,6 +352,15 @@ mod tests {
         msgs.push(n);
         msgs.push(Message::new(Role::Assistant, "Agora vou rodar."));
         assert!(unfinished(AgentMode::Code, &msgs).is_none());
+        let m = [
+            Message::new(Role::User, "x"),
+            Message::new(Role::Assistant, "Rode:\n```bash\nls\n```"),
+        ];
+        assert!(unfinished(AgentMode::Code, &m)
+            .unwrap()
+            .content
+            .contains("`run`"));
+        assert!(tool_message(&[], &m).content.contains("não foi rodado"));
         for done in ["Pronto, criei o arquivo.", "Se quiser, vou além.", ""] {
             let m = [
                 Message::new(Role::User, "x"),
@@ -364,6 +399,7 @@ mod tests {
         };
         assert!(step("[9]").contains("Não mudei"));
         assert!(step("[9]").contains("Não mudei"), "igual ao recusado");
+        assert!(step("[9]").contains("Reescrevi"), "insistiu depois de ver");
         assert!(step("[2]").contains("Reescrevi"));
         assert_eq!(std::fs::read_to_string(d.join("p.json")).unwrap(), "[2]\n");
         let _ = std::fs::remove_dir_all(&d);

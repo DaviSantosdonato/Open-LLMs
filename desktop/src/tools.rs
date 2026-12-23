@@ -407,6 +407,18 @@ pub fn refused_mark(spec: &str) -> String {
     format!("recusado {:x}\n", h.finish())
 }
 
+/// O texto novo mantem pelo menos metade das linhas do antigo: e uma mudanca
+/// no arquivo de verdade, e nao um conteudo inventado.
+fn keeps(old: &[u8], new: &str) -> bool {
+    let old = String::from_utf8_lossy(old);
+    // chaves e colchetes sozinhos aparecem em qualquer arquivo
+    let real = |l: &&str| l.chars().any(char::is_alphanumeric);
+    let new: std::collections::HashSet<&str> = new.lines().map(str::trim).collect();
+    let lines: Vec<&str> = old.lines().map(str::trim).filter(real).collect();
+    let kept = lines.iter().filter(|l| new.contains(*l)).count();
+    !lines.is_empty() && kept * 2 >= lines.len()
+}
+
 /// Protege os arquivos da pessoa: a IA so reescreve um que ja viu nesta
 /// conversa (`seen`). Senao, recebe o conteudo em vez de gravar por cima.
 pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
@@ -415,8 +427,11 @@ pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
     let path = dir.join(&rel);
     let name = path.file_name()?.to_str()?;
     let old = std::fs::read(&path).ok()?;
-    let again = seen.contains(&refused_mark(spec));
-    if old.is_empty() || (seen.contains(name) && !again) {
+    // na terceira vez passa: a IA viu o conteudo duas vezes e insiste
+    let refused = seen.matches(&refused_mark(spec)).count();
+    let again = refused == 1;
+    let body = spec.split_once('\n').map_or("", |x| x.1);
+    if old.is_empty() || refused > 1 || (seen.contains(name) && !again) || keeps(&old, body) {
         return None;
     }
     let why = if again {
@@ -781,6 +796,10 @@ mod tests {
         assert!(unread(&d, &full, "").is_some());
         assert!(unread(&d, spec, "$ cat nomes.txt\n").is_none());
         assert!(unread(&d, "novo.txt\nx", "").is_none());
+        assert!(
+            unread(&d, "nomes.txt\nZeca\nBia", "").is_none(),
+            "partiu do conteúdo real"
+        );
         assert!(unread_append(&d, spec, "").unwrap().contains("Zeca"));
         assert!(unread_append(&d, spec, "[arquivo nomes.txt]\n").is_none());
 
