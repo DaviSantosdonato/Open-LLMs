@@ -441,6 +441,23 @@ pub fn local_search(dir: &Path, query: &str, seen: &str) -> Option<String> {
     Some(format!("Não pesquisei: {f} é um arquivo desta pasta, não da internet. Leia ele antes:\n```run\ncat \"{f}\"\n```"))
 }
 
+/// Acrescentar nao apaga nada: basta a IA confirmar depois de ver o arquivo.
+pub fn unread_append(dir: &Path, spec: &str, seen: &str) -> Option<String> {
+    let rel = spec.lines().next().unwrap_or("").trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
+    let path = dir.join(&rel);
+    let name = path.file_name()?.to_str()?;
+    let old = std::fs::read(&path).ok()?;
+    if old.is_empty() || seen.contains(name) {
+        return None;
+    }
+    let old = String::from_utf8_lossy(&old);
+    Some(format!(
+        "Ainda não acrescentei em {rel}, porque você não tinha lido o arquivo. O conteúdo dele é:\n\n{}\n\nSe o usuário pediu para mudar este arquivo, mande o mesmo bloco de novo. Se não pediu, deixe o arquivo como está e siga com o pedido.",
+        clip(old.trim_end(), 8_000)
+    ))
+}
+
 /// Se a IA pediu um arquivo do PC como se fosse uma pagina, diz como ler.
 pub fn not_a_page(dir: &Path, url: &str) -> Option<String> {
     let u = url.trim().lines().next().unwrap_or("").trim();
@@ -764,6 +781,8 @@ mod tests {
         assert!(unread(&d, &full, "").is_some());
         assert!(unread(&d, spec, "$ cat nomes.txt\n").is_none());
         assert!(unread(&d, "novo.txt\nx", "").is_none());
+        assert!(unread_append(&d, spec, "").unwrap().contains("Zeca"));
+        assert!(unread_append(&d, spec, "[arquivo nomes.txt]\n").is_none());
 
         assert!(local_search(&d, "ordem dos nomes.txt?", "")
             .unwrap()

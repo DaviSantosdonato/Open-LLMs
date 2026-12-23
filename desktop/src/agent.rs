@@ -103,7 +103,7 @@ pub fn run_step(
             Some(why) => why,
             None => tools::web_search(cmd),
         },
-        "acrescentar" => match tools::unread(dir, cmd, seen) {
+        "acrescentar" => match tools::unread_append(dir, cmd, seen) {
             Some(why) => why,
             None => tools::append_file(dir, cmd),
         },
@@ -237,6 +237,10 @@ pub fn unfinished(mode: AgentMode, messages: &[Message]) -> Option<Message> {
 
 const NUDGE: &str = "[aviso] Você disse que ia fazer, mas";
 
+/// Pensar para sair de um erro: o bastante para rever o passo, sem demorar
+/// minutos num PC comum.
+const STUCK_THINK: i64 = 256;
+
 /// Quanto a IA pensa antes do proximo passo do agente. Com "um pouco", ela
 /// age direto, que e bem mais rapido, e so para para pensar quando um passo
 /// deu errado ou se repetiu.
@@ -253,7 +257,7 @@ pub fn think_tokens(think: Think, mode: AgentMode, messages: &[Message]) -> i64 
                 || m.content.contains("\nNão mudei"))
     });
     if stuck {
-        think.tokens()
+        STUCK_THINK
     } else {
         0
     }
@@ -382,7 +386,7 @@ mod tests {
             let m = tool_message(&[cmd("0")], &msgs);
             assert_eq!(m.content.contains("Não repita"), again);
             msgs.push(m);
-            assert_eq!(think(&msgs), if again { 512 } else { 0 });
+            assert_eq!(think(&msgs), if again { STUCK_THINK } else { 0 });
         }
         // um pedido novo comeca do zero
         msgs.push(Message::new(Role::User, "de novo"));
@@ -390,7 +394,7 @@ mod tests {
             .content
             .contains("Não repita"));
         msgs.push(tool_message(&[cmd("x\n[código de saída 2]")], &msgs));
-        assert_eq!(think(&msgs), 512);
+        assert_eq!(think(&msgs), STUCK_THINK);
     }
 
     #[test]
