@@ -237,12 +237,17 @@ func (r Runner) Chat(m catalog.Model, ramGB float64) error {
 	return run(filepath.Join(r.BinDir(), exe("llama-cli")), r.args(m, ramGB, false))
 }
 
+// Quando o limite de raciocinio acaba, esta frase (a que a Qwen treinou) fecha
+// o assunto. Sem ela, a IA segue pensando em ingles no meio da resposta.
+const thinkEnd = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now.\n"
+
 // serverArgs junta o endereco e o limite de memoria para as conversas de antes.
 // Sem esse limite o llama-server guarda ate 8 GB delas, fora a IA: num PC de
 // 16 GB, o sistema acaba matando o programa. Aqui e 1/16 da memoria.
 func (r Runner) serverArgs(m catalog.Model, ramGB float64, port int, vision bool) []string {
 	cache := min(max(int(ramGB*1024/16), 256), 8192)
 	return append(r.args(m, ramGB, vision), "--cache-ram", fmt.Sprint(cache),
+		"--reasoning-budget-message", thinkEnd,
 		"--host", "127.0.0.1", "--port", fmt.Sprint(port))
 }
 

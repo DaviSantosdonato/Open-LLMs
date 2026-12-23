@@ -5,7 +5,7 @@
 //! cargo test --release medir_agente -- --ignored --nocapture
 //! Opcional: OPEN_LLMS_MEDIR_TAREFAS=ola,contar, OPEN_LLMS_MEDIR_SAIDA=pasta
 //! (guarda cada conversa e um resultados.jsonl), OPEN_LLMS_MEDIR_PENSAR=512
-//! (tokens de raciocinio) e OPEN_LLMS_MEDIR_COM=llama.cpp
+//! (tokens de raciocinio; sem ele, igual ao app) e OPEN_LLMS_MEDIR_COM=llama.cpp
 //! (a mesma IA pelo llama.cpp, que le o pedido mais rapido).
 use crate::agent::{agent_system, chat_history, reply_commands, run_step};
 use crate::llm::{self, ChatRequest, LlmEvent};
@@ -58,6 +58,8 @@ const README: &str = "# Calculadora\n\nUma calculadora simples em Python.\n\n## 
 const TEXTO: &str = "O vento soprava forte na praia naquela manhã de inverno e os barcos \
 ficaram no porto esperando o mar acalmar enquanto os pescadores consertavam as redes \
 e contavam histórias antigas sobre tempestades e viagens longas";
+
+const PRODUTOS: &str = "[\n  {\"nome\": \"caneta\", \"preco\": 3.5},\n  {\"nome\": \"caderno\", \"preco\": 19.9},\n  {\"nome\": \"mochila\", \"preco\": 189.0}\n]\n";
 
 fn tarefas() -> Vec<Tarefa> {
     vec![
@@ -159,6 +161,60 @@ fn tarefas() -> Vec<Tarefa> {
             conferir: |_, r| {
                 let r = r.replace(['.', ' '], "").replace(',', "");
                 r.contains("27400") || r.contains("274")
+            },
+        },
+        Tarefa {
+            nome: "renomear",
+            pedido: "Renomeie todos os arquivos .txt da pasta fotos para .md, sem mudar o conteúdo.",
+            preparar: |d| {
+                escrever(d, "fotos/praia.txt", "areia\n");
+                escrever(d, "fotos/serra.txt", "neblina\n");
+                escrever(d, "fotos/leia.csv", "a,b\n");
+            },
+            conferir: |d, _| {
+                ler(d, "fotos/praia.md") == "areia\n"
+                    && ler(d, "fotos/serra.md") == "neblina\n"
+                    && ler(d, "fotos/leia.csv") == "a,b\n"
+                    && !d.join("fotos/praia.txt").exists()
+            },
+        },
+        Tarefa {
+            nome: "preco",
+            pedido: "No produtos.json, mude o preço do caderno para 25.9. O resto fica igual.",
+            preparar: |d| escrever(d, "produtos.json", PRODUTOS),
+            conferir: |d, _| {
+                let novo = serde_json::from_str::<serde_json::Value>(&ler(d, "produtos.json"));
+                let mut v: serde_json::Value = serde_json::from_str(PRODUTOS).unwrap();
+                v[1]["preco"] = 25.9.into();
+                novo.is_ok_and(|n| n == v)
+            },
+        },
+        Tarefa {
+            nome: "achar",
+            pedido: "Em qual arquivo da pasta src está definida a função calcular_frete?",
+            preparar: |d| {
+                escrever(d, "src/pedido.py", "from envio import calcular_frete\n\ndef total(p):\n    return p + calcular_frete(p)\n");
+                escrever(d, "src/envio.py", "def calcular_frete(peso):\n    return peso * 2\n");
+                escrever(d, "src/util.py", "def frete_gratis():\n    return True\n");
+            },
+            conferir: |_, r| r.contains("envio.py") && !r.contains("util.py"),
+        },
+        Tarefa {
+            nome: "erro",
+            pedido: "Rodar o programa.py dá erro. Descubra o motivo e conserte.",
+            preparar: |d| {
+                escrever(d, "programa.py", "import json\n\ncfg = json.load(open('cfg.json'))\nprint('Olá, ' + cfg['usuario'])\n");
+                escrever(d, "cfg.json", "{\"nome\": \"Rita\"}\n");
+            },
+            conferir: |d, _| python(d, &["programa.py"]).trim() == "Olá, Rita",
+        },
+        Tarefa {
+            nome: "site",
+            pedido: "Crie um index.html com o título Minha Loja, um parágrafo de boas-vindas e um link para https://exemplo.com.",
+            preparar: nada,
+            conferir: |d, _| {
+                let t = ler(d, "index.html");
+                t.contains("Minha Loja") && t.contains("href=\"https://exemplo.com\"") && t.contains("<p")
             },
         },
         Tarefa {
@@ -267,6 +323,15 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
         let mut cmds = reply_commands(&reply, AgentMode::Code);
         msgs.push(m);
         last = reply.clone();
+        if let Some(n) = cmds
+            .is_empty()
+            .then(|| crate::agent::unfinished(AgentMode::Code, &msgs))
+            .flatten()
+        {
+            log.push_str(&format!("\n## aviso\n{}\n", n.content));
+            msgs.push(n);
+            continue;
+        }
         if cmds.is_empty() {
             if reply.contains("```") {
                 r.fora_do_formato += 1;

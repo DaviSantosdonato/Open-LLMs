@@ -406,7 +406,7 @@ impl App {
             ui.add_space(10.0);
             ui.label(RichText::new("Quanto a IA pensa antes de responder").font(theme::strong(13.5)).color(p.text_strong));
             theme::radio(ui, p, &mut self.st.think, Think::No, "Nada: respostas mais rápidas", "");
-            theme::radio(ui, p, &mut self.st.think, Think::Short, "Um pouco: bom equilíbrio neste PC", "");
+            theme::radio(ui, p, &mut self.st.think, Think::Short, "Um pouco: bom equilíbrio neste PC", "O agente age direto e só pensa quando um passo dá errado.");
             theme::radio(ui, p, &mut self.st.think, Think::Free, "À vontade: pode demorar vários minutos", "");
             ui.label(RichText::new("Só muda as IAs que pensam antes de responder.").color(p.text3).size(12.5));
             if before != (self.st.motor, self.st.think) {

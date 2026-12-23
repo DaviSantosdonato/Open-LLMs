@@ -399,6 +399,14 @@ pub fn write_file(dir: &Path, spec: &str) -> String {
     }
 }
 
+/// A marca de um arquivo recusado, para reconhecer se ele vier igual.
+pub fn refused_mark(spec: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    spec.trim_end().hash(&mut h);
+    format!("recusado {:x}\n", h.finish())
+}
+
 /// Protege os arquivos da pessoa: a IA so reescreve um que ja viu nesta
 /// conversa (`seen`). Senao, recebe o conteudo em vez de gravar por cima.
 pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
@@ -407,12 +415,18 @@ pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
     let path = dir.join(&rel);
     let name = path.file_name()?.to_str()?;
     let old = std::fs::read(&path).ok()?;
-    if old.is_empty() || seen.contains(name) {
+    let again = seen.contains(&refused_mark(spec));
+    if old.is_empty() || (seen.contains(name) && !again) {
         return None;
     }
+    let why = if again {
+        "o que você mandou é igual ao que já foi recusado e não parte do conteúdo de verdade"
+    } else {
+        "ele já existe e você ainda não tinha lido"
+    };
     let old = String::from_utf8_lossy(&old);
     Some(format!(
-        "Não mudei {rel}: ele já existe e você ainda não tinha lido. Nada foi gravado. O conteúdo dele é:\n\n{}\n\nO bloco `arquivo` troca o arquivo inteiro: se for reescrever, mande tudo o que deve continuar nele. Para só acrescentar no fim, use o bloco `acrescentar {rel}`.",
+        "Não mudei {rel}: {why}. Nada foi gravado. O conteúdo dele é:\n\n{}\n\nSó mude este arquivo se o pedido do usuário mandar. O bloco `arquivo` troca o arquivo inteiro: se for reescrever, mande tudo o que deve continuar nele. Para só acrescentar no fim, use o bloco `acrescentar {rel}`.",
         clip(old.trim_end(), 8_000)
     ))
 }
@@ -435,6 +449,13 @@ pub fn not_a_page(dir: &Path, url: &str) -> Option<String> {
     let local = u.starts_with(['/', '.', '~', '\\'])
         || u.get(1..3).is_some_and(|x| x == ":\\" || x == ":/")
         || (!u.is_empty() && !u.contains("://") && dir.join(u).exists());
+    // caminho errado de um arquivo que esta na pasta: mostra o nome certo
+    let name = u.rsplit(['/', '\\']).next().unwrap_or(u);
+    let u = if !dir.join(u).exists() && dir.join(name).is_file() {
+        name
+    } else {
+        u
+    };
     local.then(|| {
         format!("Isto é um arquivo deste PC, não uma página da internet. Para ler, escreva:\n```run\ncat \"{u}\"\n```\nNa pasta de trabalho tem: {}", listing(dir))
     })
@@ -765,6 +786,9 @@ mod tests {
         assert!(not_a_page(&d, "/file /tmp/x.py")
             .unwrap()
             .contains("cat \"/tmp/x.py\""));
+        assert!(not_a_page(&d, "/errado/nomes.txt")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
         assert!(not_a_page(&d, "C:\\a\\b.txt").is_some());
         assert!(not_a_page(&d, "exemplo.com/a").is_none());
         assert!(not_a_page(&d, "https://exemplo.com").is_none());

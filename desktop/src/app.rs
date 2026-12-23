@@ -1,7 +1,7 @@
 //! A janela: barra de titulo, menu lateral, a tela de nova sessao, as sessoes e o chat do agente.
 use crate::agent::{
     agent_system, chat_history, drop_images, reply_commands, run_step, seen_files, think_tokens,
-    tool_message,
+    tool_message, unfinished,
 };
 use crate::attach::{self, Read};
 use crate::engine::{self, CatModel, EngineEvent};
@@ -1413,6 +1413,17 @@ impl App {
         if let Some(idx) = run_now {
             self.run_commands(sid, idx, None);
         } else if !self.has_open_commands(sid) {
+            let mode = self.st.mode;
+            let nudge = self
+                .st
+                .session(sid)
+                // parada pela pessoa: nao cobra nada
+                .filter(|s| s.messages.last().is_some_and(|m| !m.followed_up))
+                .and_then(|s| unfinished(mode, &s.messages));
+            if let (Some(n), Some(s)) = (nudge, self.st.session_mut(sid)) {
+                s.messages.push(n);
+                return self.start_llm(sid, None);
+            }
             self.next_queued(sid);
         }
     }

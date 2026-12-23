@@ -103,7 +103,10 @@ pub fn run_step(
             Some(why) => why,
             None => tools::web_search(cmd),
         },
-        "acrescentar" => tools::append_file(dir, cmd),
+        "acrescentar" => match tools::unread(dir, cmd, seen) {
+            Some(why) => why,
+            None => tools::append_file(dir, cmd),
+        },
         "arquivo" => match tools::unread(dir, cmd, seen) {
             Some(why) => why,
             None => tools::write_file(dir, cmd),
@@ -142,14 +145,28 @@ pub fn run_step(
 /// e os anexos da pessoa.
 pub fn seen_files(messages: &[Message]) -> String {
     let mut out = String::new();
+    let mut asked: Vec<(String, String)> = Vec::new();
     for m in messages {
         match m.role {
             Role::User => out.push_str(&m.context),
+            Role::Assistant => asked = extract_commands(&m.content),
             Role::Tool => {
-                for l in m.content.lines() {
-                    if l.starts_with("$ ") || l.starts_with("[arquivo ") {
-                        out.push_str(l);
+                // cada passo e um trecho do relatorio; o que falhou nao conta
+                for part in m.content.split("\n\n") {
+                    let head = part.lines().next().unwrap_or("");
+                    let step = head.starts_with("$ ") || head.starts_with("[arquivo ");
+                    if step && !tools::missing_file(part) {
+                        out.push_str(head);
                         out.push('\n');
+                    }
+                    // o que foi recusado nao passa se vier igual de novo
+                    if part.contains("\nNão mudei ") {
+                        for (_, spec) in &asked {
+                            let path = spec.lines().next().unwrap_or("");
+                            if head == format!("[arquivo {path}]") {
+                                out.push_str(&tools::refused_mark(spec));
+                            }
+                        }
                     }
                 }
             }
@@ -171,13 +188,54 @@ pub fn tool_message(commands: &[Command], messages: &[Message]) -> Message {
         .iter()
         .rev()
         .take_while(|m| m.role != Role::User)
-        .any(|m| m.role == Role::Tool && m.content.split(REPEATED).next() == Some(r.as_str()));
+        .any(|m| {
+            m.role == Role::Tool
+                && m.content.split(REPEATED).next().map(str::trim_end) == Some(r.trim_end())
+        });
     if again {
+        r.push_str("\n\n");
         r.push_str(REPEATED);
         r.push_str(" Você já fez exatamente isso e o resultado foi o mesmo. Não repita: descubra por que não deu certo e tente de outro jeito, ou responda com o que já sabe.");
     }
     Message::new(Role::Tool, r)
 }
+
+/// A IA disse que ia fazer algo e parou sem escrever o bloco: devolve o aviso.
+/// So uma vez por pedido da pessoa.
+pub fn unfinished(mode: AgentMode, messages: &[Message]) -> Option<Message> {
+    let last = messages.last()?;
+    if !mode.runs_commands() || last.role != Role::Assistant || last.error {
+        return None;
+    }
+    let end = last.content.trim().lines().last()?.to_lowercase();
+    let verbs = [
+        "rodar",
+        "executar",
+        "verificar",
+        "ler ",
+        "criar",
+        "listar",
+        "abrir",
+        "corrigir",
+        "fazer isso",
+    ];
+    let promised = ["vou ", "vamos "].iter().any(|v| {
+        end.match_indices(v).any(|(i, _)| {
+            let next = end[i + v.len()..].trim_start_matches("agora ");
+            verbs.iter().any(|x| next.starts_with(x))
+        })
+    });
+    let nudged = messages
+        .iter()
+        .rev()
+        .take_while(|m| m.role != Role::User)
+        .any(|m| m.role == Role::Tool && m.content.starts_with(NUDGE));
+    (promised && !nudged).then(|| {
+        Message::new(Role::Tool, format!("{NUDGE} nada foi feito, porque faltou o bloco da ferramenta. Escreva o bloco agora ou responda ao pedido."))
+    })
+}
+
+const NUDGE: &str = "[aviso] Você disse que ia fazer, mas";
 
 /// Quanto a IA pensa antes do proximo passo do agente. Com "um pouco", ela
 /// age direto, que e bem mais rapido, e so para para pensar quando um passo
@@ -190,7 +248,9 @@ pub fn think_tokens(think: Think, mode: AgentMode, messages: &[Message]) -> i64 
         m.role == Role::Tool
             && (m.content.contains(REPEATED)
                 || m.content.contains("[código de saída")
-                || m.content.contains("\nNão "))
+                || m.content.contains("\nNão consegui")
+                || m.content.contains("\nNão gravei")
+                || m.content.contains("\nNão mudei"))
     });
     if stuck {
         think.tokens()
@@ -232,6 +292,78 @@ pub fn tool_report(commands: &[Command]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn so_conta_como_lido_o_que_abriu() {
+        let run = |cmd: &str, out: &str| Command {
+            kind: "run".into(),
+            cmd: cmd.into(),
+            status: CmdStatus::Done(out.into()),
+        };
+        let r = tool_report(&[
+            run("cat a.py", "x = 1"),
+            run("cat /x/b.py", "cat: /x/b.py: No such file or directory"),
+        ]);
+        let seen = seen_files(&[Message::new(Role::Tool, r)]);
+        assert!(seen.contains("a.py") && !seen.contains("b.py"), "{seen}");
+    }
+
+    #[test]
+    fn cobra_o_que_prometeu_uma_vez_so() {
+        let mut msgs = vec![
+            Message::new(Role::User, "qual o maior?"),
+            Message::new(
+                Role::Assistant,
+                "Posso usar `ls -l`. Vamos executar esse comando.",
+            ),
+        ];
+        assert!(unfinished(AgentMode::Ask, &msgs).is_none());
+        let n = unfinished(AgentMode::Code, &msgs).unwrap();
+        msgs.push(n);
+        msgs.push(Message::new(Role::Assistant, "Agora vou rodar."));
+        assert!(unfinished(AgentMode::Code, &msgs).is_none());
+        for done in ["Pronto, criei o arquivo.", "Se quiser, vou além.", ""] {
+            let m = [
+                Message::new(Role::User, "x"),
+                Message::new(Role::Assistant, done),
+            ];
+            assert!(unfinished(AgentMode::Code, &m).is_none(), "{done}");
+        }
+    }
+
+    #[test]
+    fn nao_grava_de_novo_o_que_foi_recusado() {
+        let d = std::env::temp_dir().join(format!("open-llms-recusa-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("p.json"), "[1]\n").unwrap();
+        let mut msgs = vec![Message::new(Role::User, "mude")];
+        let mut step = |body: &str| {
+            let r = format!("```arquivo p.json\n{body}\n```");
+            msgs.push(Message::new(Role::Assistant, &r));
+            let mut c = reply_commands(&r, AgentMode::Code);
+            let seen = seen_files(&msgs);
+            let stop = Default::default();
+            let out = run_step(
+                "arquivo",
+                &c[0].cmd,
+                &d,
+                &Default::default(),
+                &[],
+                &[],
+                &seen,
+                &stop,
+            );
+            c[0].status = CmdStatus::Done(out.clone());
+            let m = tool_message(&c, &msgs);
+            msgs.push(m);
+            out
+        };
+        assert!(step("[9]").contains("Não mudei"));
+        assert!(step("[9]").contains("Não mudei"), "igual ao recusado");
+        assert!(step("[2]").contains("Reescrevi"));
+        assert_eq!(std::fs::read_to_string(d.join("p.json")).unwrap(), "[2]\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn avisa_a_repeticao_e_so_entao_pensa() {
