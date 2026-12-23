@@ -844,7 +844,7 @@ impl App {
         }
         let sk = self.session_skills(sid);
         if !sk.is_empty() {
-            out.push_str("\n\nVocê tem skills: instruções prontas para certas tarefas. Quando uma servir para o pedido, leia ela antes de começar, com um bloco cuja linguagem é `skill`, assim:\n```skill\nnome-da-skill\n```\nSkills disponíveis:");
+            out.push_str("\n\nVocê tem skills: instruções prontas para certas tarefas. Só leia uma se a descrição dela tratar do que foi pedido; se nenhuma tratar, que é o mais comum, atenda o pedido direto. Para ler, use um bloco cuja linguagem é `skill`, assim:\n```skill\nnome-da-skill\n```\nSkills disponíveis:");
             for s in sk.iter().take(60) {
                 let d: String = s.description.chars().take(200).collect();
                 out.push_str(&format!("\n- {}: {}", s.name, d.replace('\n', " ")));
