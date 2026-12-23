@@ -5,6 +5,7 @@ mod brain;
 mod bring;
 mod coach;
 mod converter;
+mod docs;
 mod engine;
 mod images;
 mod llm;

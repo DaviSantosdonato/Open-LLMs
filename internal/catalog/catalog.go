@@ -52,6 +52,11 @@ var Models = []Model{
 	{ID: "nemotron3-nano-4b", Family: "Nemotron", Label: "Nemotron 3 Nano 4B", Repo: "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF", File: "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf", SizeGB: 2.84, Strong: "Da NVIDIA: híbrida Mamba + atenção, pensa antes de responder e aguenta conversa longa.", OwnMotor: true},
 }
 
+// Embedder e a IA que entende o sentido dos textos, para achar os trechos dos
+// documentos. Nao conversa. Comparada com a Qwen3-Embedding 0.6B em perguntas
+// em portugues, acertou o mesmo tanto, com metade do tamanho e bem mais rapida.
+var Embedder = Model{ID: "embeddinggemma-300m", Family: "Gemma", Label: "EmbeddingGemma 300M", Repo: "ggml-org/embeddinggemma-300M-GGUF", File: "embeddinggemma-300M-Q8_0.gguf", SizeGB: 0.33, Strong: "Acha nos seus documentos os trechos que respondem a pergunta."}
+
 func ByID(id string) (Model, bool) {
 	for _, m := range All() {
 		if m.ID == id {

@@ -1,0 +1,94 @@
+package backend
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/OpenWorld-lab/Open-LLMs/internal/runner"
+)
+
+// proc e um llama-server rodando em segundo plano.
+type proc struct {
+	cmd  *exec.Cmd
+	port int
+	done chan struct{}
+}
+
+func (p *proc) URL() string { return fmt.Sprintf("http://127.0.0.1:%d", p.port) }
+
+func (p *proc) Close() {
+	if p.cmd.Process != nil {
+		p.cmd.Process.Kill()
+		select {
+		case <-p.done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// startServer liga o programa e espera a IA carregar.
+func startServer(r runner.Runner, cmd *exec.Cmd, port int, log string) (*proc, error) {
+	os.MkdirAll(filepath.Join(r.Home, "logs"), 0o755)
+	logPath := filepath.Join(r.Home, "logs", log)
+	if f, err := os.Create(logPath); err == nil {
+		cmd.Stdout, cmd.Stderr = f, f
+		defer f.Close() // o programa ja tem a copia dele
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &proc{cmd: cmd, port: port, done: make(chan struct{})}
+	go func() { cmd.Wait(); close(p.done) }()
+	deadline := time.Now().Add(15 * time.Minute)
+	for time.Now().Before(deadline) {
+		select {
+		case <-p.done:
+			return nil, fmt.Errorf("o llama.cpp nao conseguiu abrir a IA%s (detalhes em %s)", loadError(logPath), logPath)
+		case <-time.After(200 * time.Millisecond):
+		}
+		resp, err := http.Get(p.URL() + "/health")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return p, nil
+			}
+		}
+	}
+	p.Close()
+	return nil, errors.New("o modelo demorou demais para carregar")
+}
+
+// Helper e uma IA pequena que ajuda a principal (achar trechos, ouvir,
+// falar...), num llama-server so dela.
+type Helper struct{ *proc }
+
+// Alive diz se ela continua rodando.
+func (h *Helper) Alive() bool {
+	select {
+	case <-h.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// StartHelper liga a ajudante com estas opcoes do llama-server.
+func StartHelper(r runner.Runner, name string, args ...string) (*Helper, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	p, err := startServer(r, r.Server(append(args, "--host", "127.0.0.1", "--port", fmt.Sprint(port))...), port, name+".log")
+	if err != nil {
+		return nil, err
+	}
+	return &Helper{p}, nil
+}

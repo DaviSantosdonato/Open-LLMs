@@ -196,8 +196,12 @@ func (r Runner) Chat(m catalog.Model, ramGB float64) error {
 // ServerCommand monta o llama-server (sem iniciar), para rodar em segundo
 // plano. Com vision, ele tambem entende imagens.
 func (r Runner) ServerCommand(m catalog.Model, ramGB float64, port int, vision bool) *exec.Cmd {
-	a := append(r.args(m, ramGB, vision), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
-	return exec.Command(filepath.Join(r.BinDir(), exe("llama-server")), a...)
+	return r.Server(append(r.args(m, ramGB, vision), "--host", "127.0.0.1", "--port", fmt.Sprint(port))...)
+}
+
+// Server monta o llama-server com estas opcoes (sem iniciar).
+func (r Runner) Server(args ...string) *exec.Cmd {
+	return exec.Command(filepath.Join(r.BinDir(), exe("llama-server")), args...)
 }
 
 // Serve sobe a interface web + API compativel com OpenAI.

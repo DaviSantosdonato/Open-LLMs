@@ -390,10 +390,10 @@ impl App {
     fn train_simple(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut go: Option<Section> = None;
         let n_skills = self.skills.len();
-        let rows: [(&str, String, Option<(Section, &str)>); 3] = [
-            ("Skills", format!("Ensine passos e jeitos de fazer tarefas. A IA usa quando o pedido combina. Você tem {n_skills}."), Some((Section::Skills, "Abrir skills"))),
-            ("Integrações", "Conecte ferramentas e serviços (servidores MCP) para a IA usar nas conversas.".into(), Some((Section::Mcp, "Abrir integrações"))),
-            ("Documentos e teste", "Em breve: a IA responde com base nos seus arquivos, e você compara o antes e o depois lado a lado.".into(), None),
+        let rows: [(&str, String, (Section, &str)); 3] = [
+            ("Skills", format!("Ensine passos e jeitos de fazer tarefas. A IA usa quando o pedido combina. Você tem {n_skills}."), (Section::Skills, "Abrir skills")),
+            ("Integrações", "Conecte ferramentas e serviços (servidores MCP) para a IA usar nas conversas.".into(), (Section::Mcp, "Abrir integrações")),
+            ("Documentos", "Dê os seus arquivos para a IA consultar antes de responder: PDF, Word, Excel e outros.".into(), (Section::Docs, "Abrir documentos")),
         ];
         for (title, text, action) in rows {
             card(p).show(ui, |ui| {
@@ -407,20 +407,16 @@ impl App {
                                     .font(theme::strong(15.5))
                                     .color(p.text_strong),
                             );
-                            if action.is_none() {
-                                theme::badge(ui, "EM BREVE", p.muted, p.chip);
-                            }
                         });
                         ui.add_space(2.0);
                         ui.label(RichText::new(text).color(p.muted).size(13.5));
                     });
-                    if let Some((sec, label)) = action {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::ghost_button(ui, p, label, true).clicked() {
-                                go = Some(sec);
-                            }
-                        });
-                    }
+                    let (sec, label) = action;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::ghost_button(ui, p, label, true).clicked() {
+                            go = Some(sec);
+                        }
+                    });
                 });
             });
             ui.add_space(10.0);

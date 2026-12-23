@@ -221,6 +221,7 @@ impl App {
                 "IA",
                 &[
                     (Section::LocalServer, "Motor do Open-LLMs"),
+                    (Section::Docs, "Documentos"),
                     (Section::Agents, "Agente"),
                 ],
             ),
@@ -275,6 +276,7 @@ impl App {
                             Section::Account => self.s_account(ui, p),
                             Section::Appearance => self.s_appearance(ui, p),
                             Section::LocalServer => self.s_engine(ui, p),
+                            Section::Docs => self.s_docs(ui, p),
                             Section::Agents => self.s_agents(ui, p),
                             Section::Shortcuts => self.s_shortcuts(ui, p),
                             Section::Cleanup => self.s_cleanup(ui, p),
@@ -287,7 +289,7 @@ impl App {
             });
     }
 
-    fn head(ui: &mut egui::Ui, p: &Palette, title: &str, desc: &str) {
+    pub fn head(ui: &mut egui::Ui, p: &Palette, title: &str, desc: &str) {
         ui.label(
             RichText::new(title)
                 .font(theme::strong(24.0))
@@ -767,6 +769,12 @@ impl App {
                 "A interface da janela",
                 "MIT ou Apache 2.0",
                 "https://github.com/emilk/egui",
+            ),
+            part(
+                "PDFium e go-pdfium",
+                "A leitura dos PDFs",
+                "BSD, Apache 2.0 e MIT",
+                "https://github.com/klippa-app/go-pdfium",
             ),
             part(
                 "rfd",

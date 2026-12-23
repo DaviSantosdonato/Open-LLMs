@@ -14,6 +14,8 @@ pub enum LlmEvent {
         done: u64,
         total: u64,
     },
+    /// Trechos dos documentos usados na resposta.
+    Sources(Vec<crate::docs::Source>),
     /// Numeros do fim: tokens por segundo e tokens gerados.
     Stats {
         tok_s: f64,
@@ -178,6 +180,11 @@ pub fn stream_chat(req: ChatRequest, cancel: Arc<AtomicBool>, mut emit: impl FnM
                     done: n("feito"),
                     total: n("total"),
                 });
+            }
+            if let Some(f) = x.get("fontes") {
+                if let Ok(s) = serde_json::from_value(f.clone()) {
+                    emit(LlmEvent::Sources(s));
+                }
             }
             if let Some(t) = x.get("tok_s").and_then(|v| v.as_f64()) {
                 let tokens = v

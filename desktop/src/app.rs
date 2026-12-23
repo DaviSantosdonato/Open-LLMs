@@ -70,6 +70,7 @@ pub enum Bg {
     },
     PluginInstalled(Result<String, String>),
     Bring(crate::bring::BringEv),
+    Docs(Result<crate::docs::Library, String>),
     McpLogin {
         name: String,
         result: Result<(), String>,
@@ -124,6 +125,7 @@ pub enum Section {
     Account,
     Appearance,
     LocalServer,
+    Docs,
     Agents,
     Shortcuts,
     Cleanup,
@@ -438,6 +440,7 @@ pub struct App {
     /// Para parar os comandos do agente que estao rodando em cada sessao.
     pub cmd_stop: HashMap<u64, Arc<AtomicBool>>,
     pub bring: crate::bring::Bring,
+    pub docs: crate::docs::Docs,
     steps: HashMap<u64, u32>,
     compacting: HashSet<u64>,
     pub terms: HashMap<u64, TermState>,
@@ -546,6 +549,7 @@ impl App {
             queued: HashMap::new(),
             cmd_stop: HashMap::new(),
             bring: Default::default(),
+            docs: Default::default(),
             steps: HashMap::new(),
             compacting: HashSet::new(),
             terms: HashMap::new(),
@@ -613,6 +617,7 @@ impl App {
                     "atalhos" => Section::Shortcuts,
                     "limpeza" => Section::Cleanup,
                     "agente" => Section::Agents,
+                    "documentos" => Section::Docs,
                     "sobre" => Section::About,
                     "mcp" => Section::Mcp,
                     "skills" => Section::Skills,
@@ -1246,6 +1251,17 @@ impl App {
                 ol.insert("memoria_auto".into(), false.into());
             }
             ol.insert("pensar".into(), self.st.think.tokens().into());
+            // so as perguntas da pessoa consultam os documentos, nao os
+            // resultados que o agente recebe
+            let asked = self
+                .st
+                .session(sid)
+                .and_then(|s| s.messages.last())
+                .map(|m| m.role == Role::User)
+                .unwrap_or(false);
+            if self.docs_on() && asked && extra.is_none() {
+                ol.insert("documentos".into(), serde_json::json!(["*"]));
+            }
             extra_body = Some(serde_json::json!({ "open_llms": ol }));
         }
         let mode = self.st.mode;
@@ -1501,6 +1517,7 @@ impl App {
                 Bg::Steer(r) => self.steer_result(r),
                 Bg::Coach(ev) => self.coach_event(ev),
                 Bg::Bring(ev) => self.bring_event(ev),
+                Bg::Docs(r) => self.docs_event(r),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
                     LlmEvent::Delta(t) => {
@@ -1550,6 +1567,13 @@ impl App {
                             }
                         }
                         self.finish_reply(sid);
+                    }
+                    LlmEvent::Sources(list) => {
+                        if let Some(m) =
+                            self.st.session_mut(sid).and_then(|s| s.messages.last_mut())
+                        {
+                            m.sources = list;
+                        }
                     }
                     LlmEvent::Error(e) => {
                         self.live.remove(&sid);
@@ -1616,6 +1640,7 @@ impl App {
                     self.engine.ready = true;
                     self.catalog_note = "Buscando as IAs…".into();
                     self.load_catalog();
+                    self.load_docs();
                     // --procurar: ja busca no Hugging Face (para as fotos de teste)
                     let args: Vec<String> = std::env::args().collect();
                     if let Some(i) = args.iter().position(|a| a == "--procurar") {
@@ -2778,6 +2803,28 @@ impl App {
                         self.model_menu(ui, p);
                     },
                 );
+                if !self.docs.lib.data.is_empty() && self.st.model_provider == engine::PROVIDER {
+                    let on = self.st.use_docs;
+                    let mut dst = ChipStyle::flat(p);
+                    dst.text = if on { p.primary_ink } else { p.text3 };
+                    dst.icon = dst.text;
+                    dst.chevron = false; // liga e desliga, nao abre menu
+                                         // na janela estreita fica so o icone, para nao cobrir a aprovacao
+                    let label = match (rect.width() < 760.0, on) {
+                        (true, _) => "",
+                        (_, true) => "Documentos",
+                        _ => "Sem documentos",
+                    };
+                    let r = chip(ui, None, Some(ic::DOC), label, &dst).on_hover_text(if on {
+                        "A IA consulta a sua biblioteca. Clique para desligar."
+                    } else {
+                        "Clique para a IA consultar a sua biblioteca."
+                    });
+                    if r.clicked() {
+                        self.st.use_docs = !on;
+                        self.dirty = true;
+                    }
+                }
             },
         );
         // Right side: approval + send.
@@ -3562,6 +3609,9 @@ impl App {
                                 .clicked()
                         {
                             acts.push(Act::RunAll(mi));
+                        }
+                        if !m.sources.is_empty() {
+                            crate::docs::sources(ui, p, &m.sources, ("fontes", sid, mi));
                         }
                         if !(streaming && mi == n - 1) {
                             ui.horizontal(|ui| {

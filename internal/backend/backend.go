@@ -13,8 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -114,11 +112,9 @@ type Backend interface {
 // ---------- llama.cpp ----------
 
 type Llama struct {
+	*proc
 	p      Params
-	cmd    *exec.Cmd
-	port   int
 	ctxMax int
-	done   chan struct{}
 }
 
 func freePort() int {
@@ -138,34 +134,11 @@ func freePort() int {
 // Com vision, sobe junto o arquivo de visao (que ja tem que estar baixado).
 func StartLlama(r runner.Runner, m catalog.Model, ramGB float64, vision bool) (*Llama, error) {
 	port := freePort()
-	cmd := r.ServerCommand(m, ramGB, port, vision)
-	os.MkdirAll(filepath.Join(r.Home, "logs"), 0o755)
-	logPath := filepath.Join(r.Home, "logs", "llama-server.log")
-	if f, err := os.Create(logPath); err == nil {
-		cmd.Stdout, cmd.Stderr = f, f
-	}
-	if err := cmd.Start(); err != nil {
+	p, err := startServer(r, r.ServerCommand(m, ramGB, port, vision), port, "llama-server.log")
+	if err != nil {
 		return nil, err
 	}
-	l := &Llama{cmd: cmd, port: port, ctxMax: r.CtxFor(m, ramGB, vision), done: make(chan struct{})}
-	go func() { cmd.Wait(); close(l.done) }()
-	deadline := time.Now().Add(15 * time.Minute)
-	for time.Now().Before(deadline) {
-		select {
-		case <-l.done:
-			return nil, fmt.Errorf("o llama.cpp nao conseguiu abrir a IA%s (detalhes em %s)", loadError(logPath), logPath)
-		case <-time.After(300 * time.Millisecond):
-		}
-		resp, err := http.Get(l.URL() + "/health")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				return l, nil
-			}
-		}
-	}
-	l.Close()
-	return nil, errors.New("o modelo demorou demais para carregar")
+	return &Llama{proc: p, ctxMax: r.CtxFor(m, ramGB, vision)}, nil
 }
 
 // loadError acha no registro do llama.cpp por que a IA nao abriu.
@@ -185,20 +158,9 @@ func loadError(logPath string) string {
 	return ""
 }
 
-func (l *Llama) URL() string    { return fmt.Sprintf("http://127.0.0.1:%d", l.port) }
 func (l *Llama) Engine() string { return "llama.cpp " + runner.LlamaTag }
 func (l *Llama) Reset()         {}
 func (l *Llama) CtxMax() int    { return l.ctxMax }
-
-func (l *Llama) Close() {
-	if l.cmd.Process != nil {
-		l.cmd.Process.Kill()
-		select {
-		case <-l.done:
-		case <-time.After(3 * time.Second):
-		}
-	}
-}
 
 func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 	hist = Trim(hist, l.ctxMax)

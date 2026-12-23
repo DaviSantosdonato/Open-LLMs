@@ -77,6 +77,7 @@ O que dá para fazer nele:
 
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
+- **Responder com base nos seus documentos.** Em Configurações → Documentos, adicione arquivos ou uma pasta. A IA consulta os trechos certos antes de responder e mostra de onde tirou (veja [Documentos](#documentos)).
 - **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
 - **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
 - **Acesso à internet.** O agente pesquisa na web e abre páginas para ler; a página aberta também aparece no painel Navegador da sessão.
@@ -99,7 +100,7 @@ O que dá para fazer nele:
 
 A página **Treinar** (no menu lateral) tem dois modos:
 
-- **Simples**: skills e integrações (servidores MCP) num lugar só. Em breve: a IA responder com base nos seus documentos.
+- **Simples**: skills, integrações (servidores MCP) e documentos num lugar só.
 - **Complexo**, nas IAs do motor próprio:
   - **Treinar com uma IA treinadora**: entre com a sua conta da OpenRouter (o login abre no navegador, sem copiar chave), escolha a treinadora numa lista que só tem IAs abertas, escolha uma IA baixada no PC (a aluna) e escreva o objetivo, por exemplo "especialista em cibersegurança, código e engenharia reversa". A treinadora trabalha sozinha: aplica uma prova, cria as aulas (exemplos de pergunta e resposta), manda o motor treinar, aplica a prova de novo e repete onde a aluna ainda erra. O treino é de verdade (LoRA nas últimas camadas, feito pelo próprio motor, no seu PC) e a IA treinada aparece na lista de IAs com o nome do treino no fim. Funciona nas IAs Llama e Qwen do motor próprio. As IAs marcadas como grátis na lista não custam nada (têm limite de uso por dia). A conversa do app continua só no PC: a OpenRouter é usada só pela treinadora. Treinar deixa o processador no máximo por bastante tempo.
   - **Cérebro ao vivo**: mande uma mensagem e veja, palavra por palavra, quanto cada bloco da IA (atenção, rede de neurônios, memória) mudou o "pensamento" e para quais palavras anteriores a atenção olhou. São as medidas reais do motor, não uma animação.
@@ -176,6 +177,28 @@ Pela API, a imagem vai dentro do pedido, em base64, no formato da OpenAI:
 ```
 
 São aceitos PNG e JPG, até 20 MB e 50 milhões de pontos cada, 8 por mensagem e 128 MB por pedido. O que a IA não pode receber dá erro 400 explicando o motivo: IA que só lê texto, endereço da internet no lugar da imagem, outro formato, áudio. O `GET /v1/models` diz em `open_llms.visao` quais IAs veem imagens.
+
+### Documentos
+
+A IA responde com base nos seus arquivos. Você adiciona os documentos uma vez; a cada pergunta, o Open-LLMs acha os trechos que têm a ver com ela, entrega para a IA e mostra quais usou. Tudo acontece no seu PC.
+
+- **Lê:** PDF, Word (docx), Excel (xlsx), PowerPoint (pptx), LibreOffice (odt, ods, odp), EPUB, HTML, texto, Markdown, CSV e código.
+- **Não lê:** PDF que é só foto de papel (sem texto dentro), arquivos com senha e os formatos antigos do Office (doc, xls, ppt).
+- Na primeira vez baixa a EmbeddingGemma 300M (0,33 GB), que entende o sentido dos textos. Ela fecha sozinha depois de 5 minutos parada.
+- Uma IA pequena pode errar mesmo com o trecho certo na frente: abra **Consultou** embaixo da resposta para conferir.
+
+Pela API:
+
+| Pedido | O que faz |
+|---|---|
+| `POST /v1/documentos` com `{"caminho": "C:/Docs"}` | adiciona um arquivo ou uma pasta (até 500 documentos) |
+| `GET /v1/documentos` | a biblioteca, o andamento da leitura e o que não deu para ler |
+| `GET /v1/documentos/busca?q=pergunta` | só os trechos, sem passar pela IA |
+| `DELETE /v1/documentos/<id>` | tira da biblioteca (o arquivo continua no PC) |
+| `"open_llms": {"documentos": ["*"]}` no pedido de conversa | responde consultando todos, ou só os ids da lista; os trechos vêm em `open_llms.fontes` |
+| `POST /v1/embeddings` | os vetores dos textos, no formato da OpenAI (`"model": "embeddinggemma-300m"`) |
+
+No `/v1/embeddings`, a contagem de tokens em `usage` é estimada.
 
 ## Comandos
 
@@ -342,6 +365,6 @@ Testes: `go test ./...`. O app de janela compila com o [Rust](https://rustup.rs)
 
 ## Licença
 
-Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT.
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT).
 
 Parte do **Open World — your universe, open source**.

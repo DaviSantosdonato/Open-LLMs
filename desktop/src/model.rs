@@ -124,6 +124,9 @@ pub struct Message {
     /// Numeros do fim da resposta, como "12,4 tokens/s".
     #[serde(default)]
     pub stats: String,
+    /// Trechos dos documentos que a IA consultou.
+    #[serde(default)]
+    pub sources: Vec<crate::docs::Source>,
 }
 
 impl Message {
@@ -140,6 +143,7 @@ impl Message {
             images: Vec::new(),
             thinking: String::new(),
             stats: String::new(),
+            sources: Vec::new(),
         }
     }
 }
@@ -329,6 +333,8 @@ pub struct State {
     pub memory_auto: bool,
     /// Quanto a IA pensa antes de responder.
     pub think: Think,
+    /// Consultar a biblioteca de documentos nas conversas.
+    pub use_docs: bool,
 }
 
 fn one() -> f32 {
@@ -391,6 +397,7 @@ impl Default for State {
             auto_update: true,
             memory_auto: true,
             think: Think::default(),
+            use_docs: true,
         }
     }
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/OpenWorld-lab/Open-LLMs/internal/backend"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/catalog"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/chat"
+	"github.com/OpenWorld-lab/Open-LLMs/internal/docs"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/memory"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/runner"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/sys"
@@ -52,6 +53,10 @@ type Server struct {
 	train     *TrainState            // o treino atual (ou o ultimo)
 	loraCache map[string]*model.Lora // LoRAs ja lidos do disco
 	loraOn    string                 // o LoRA ligado na IA carregada ("" nenhum)
+
+	Embed EmbedFunc // calcula os vetores dos textos (trocado nos testes)
+	help  helpers
+	lib   library
 }
 
 // steer e um ajuste de comportamento medido numa IA: a diferenca entre o
@@ -62,7 +67,9 @@ type steer struct {
 }
 
 func New(r runner.Runner, info sys.Info, version string) *Server {
-	return &Server{R: r, Info: info, Version: version, Open: OpenBackend}
+	s := &Server{R: r, Info: info, Version: version, Open: OpenBackend}
+	s.Embed = s.embed
+	return s
 }
 
 // OpenBackend instala o que faltar e abre a IA no motor escolhido.
@@ -100,6 +107,8 @@ func (s *Server) Listen(port int) (net.Listener, error) {
 
 // Close fecha a IA carregada.
 func (s *Server) Close() {
+	s.lib.stop()
+	s.help.close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.be != nil {
@@ -117,6 +126,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/ias/{id}", s.dropModel)
 	mux.HandleFunc("GET /v1/buscar", s.search)
 	mux.HandleFunc("GET /v1/buscar/arquivos", s.searchFiles)
+	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
+	mux.HandleFunc("GET /v1/documentos", s.listDocs)
+	mux.HandleFunc("POST /v1/documentos", s.addDocs)
+	mux.HandleFunc("DELETE /v1/documentos/{id}", s.dropDoc)
+	mux.HandleFunc("GET /v1/documentos/busca", s.searchDocs)
 	mux.HandleFunc("POST /v1/ajuste", s.measure)
 	mux.HandleFunc("DELETE /v1/ajuste", s.dropSteer)
 	mux.HandleFunc("POST /v1/treino", s.startTrain)
@@ -243,6 +257,9 @@ type chatReq struct {
 		// Pensar e quantos tokens a IA pode pensar antes de responder:
 		// 0 nao pensa, -1 sem limite
 		Pensar *int `json:"pensar"`
+		// Documentos: responde com base nestes documentos (os ids, ou "*"
+		// para todos)
+		Documentos []string `json:"documentos"`
 	} `json:"open_llms"`
 }
 
@@ -370,6 +387,14 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.gen.Lock()
 	defer s.gen.Unlock()
 
+	if len(req.Extra.Documentos) > 0 {
+		if err := s.addSources(r.Context(), hist, req.Extra.Documentos, out); err != nil {
+			if r.Context().Err() == nil {
+				out.fail(err)
+			}
+			return
+		}
+	}
 	be, err := s.ensure(r.Context(), mo, motor, vision, out.status)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -698,6 +723,7 @@ type out struct {
 	text   strings.Builder
 	head   bool
 	tools  []json.RawMessage // pedidos de ferramenta, em pedacos
+	source []docs.Hit        // trechos dos documentos usados na resposta
 	finish string            // por que parou: stop, tool_calls, ou length no max_tokens
 }
 
@@ -759,7 +785,11 @@ func (o *out) done(st backend.Stats) {
 		o.finish = "tool_calls"
 	}
 	usage := map[string]any{"completion_tokens": st.Tokens, "total_tokens": st.Ctx}
-	extra := map[string]any{"usage": usage, "open_llms": map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}}
+	info := map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}
+	if o.source != nil {
+		info["fontes"] = o.source
+	}
+	extra := map[string]any{"usage": usage, "open_llms": info}
 	if o.stream {
 		o.chunk(map[string]any{}, o.finish, extra)
 		fmt.Fprint(o.w, "data: [DONE]\n\n")
