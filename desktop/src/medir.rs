@@ -257,14 +257,16 @@ fn perguntar(
         model: ia.to_string(),
         system: system.to_string(),
         messages: chat_history(msgs),
-        extra: Some(serde_json::json!({"open_llms": {
-            "motor": std::env::var("OPEN_LLMS_MEDIR_COM").unwrap_or_default(),
-            "pensar": std::env::var("OPEN_LLMS_MEDIR_PENSAR")
-                .ok()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or_else(|| crate::agent::think_tokens(Default::default(), AgentMode::Code, msgs)),
-            "sem_memoria": true,
-        }})),
+        extra: Some(
+            serde_json::json!({"temperature": crate::agent::TEMPERATURE, "open_llms": {
+                "motor": std::env::var("OPEN_LLMS_MEDIR_COM").unwrap_or_default(),
+                "pensar": std::env::var("OPEN_LLMS_MEDIR_PENSAR")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| crate::agent::think_tokens(Default::default(), AgentMode::Code, msgs)),
+                "sem_memoria": true,
+            }}),
+        ),
         api_key: String::new(),
     };
     let cancel = Arc::new(AtomicBool::new(false));

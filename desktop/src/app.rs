@@ -1295,7 +1295,11 @@ impl App {
                     ol.insert("pensar".into(), 128.into());
                 }
             }
-            extra_body = Some(serde_json::json!({ "open_llms": ol }));
+            let mut body = serde_json::json!({ "open_llms": ol });
+            if self.st.mode.runs_commands() {
+                body["temperature"] = crate::agent::TEMPERATURE.into();
+            }
+            extra_body = Some(body);
         }
         let mode = self.st.mode;
         let system = self.system_prompt(sid, mode);

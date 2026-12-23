@@ -278,6 +278,10 @@ const ONLY_SHOWN: &str = "[aviso] O último comando deu erro, e você só mostro
 
 const NUDGE: &str = "[aviso] Você disse que ia fazer, mas";
 
+/// Quanto a IA varia ao trabalhar em arquivos: pouco. O padrao do llama.cpp
+/// (0.8) serve para conversar, mas atrapalha ao escrever codigo e comandos.
+pub const TEMPERATURE: f64 = 0.3;
+
 /// Pensar para sair de um erro: o bastante para rever o passo, sem demorar
 /// minutos num PC comum.
 const STUCK_THINK: i64 = 256;

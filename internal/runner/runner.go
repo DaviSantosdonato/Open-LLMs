@@ -241,6 +241,10 @@ func (r Runner) Chat(m catalog.Model, ramGB float64) error {
 // o assunto. Sem ela, a IA segue pensando em ingles no meio da resposta.
 const thinkEnd = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now.\n"
 
+// sameSite: so a pagina do proprio llama.cpp fala com ele pelo navegador. O
+// padrao dele deixa qualquer site aberto ler e usar a IA deste PC.
+var sameSite = []string{"--cors-origins", "localhost"}
+
 // serverArgs junta o endereco e o limite de memoria para as conversas de antes.
 // Sem esse limite o llama-server guarda ate 8 GB delas, fora a IA: num PC de
 // 16 GB, o sistema acaba matando o programa. Aqui e 1/16 da memoria.
@@ -259,10 +263,10 @@ func (r Runner) ServerCommand(m catalog.Model, ramGB float64, port int, vision b
 
 // Server monta o llama-server com estas opcoes (sem iniciar).
 func (r Runner) Server(args ...string) *exec.Cmd {
-	return exec.Command(filepath.Join(r.BinDir(), exe("llama-server")), args...)
+	return exec.Command(filepath.Join(r.BinDir(), exe("llama-server")), append(args, sameSite...)...)
 }
 
 // Serve sobe a interface web + API compativel com OpenAI.
 func (r Runner) Serve(m catalog.Model, ramGB float64, port int) error {
-	return run(filepath.Join(r.BinDir(), exe("llama-server")), r.serverArgs(m, ramGB, port, false))
+	return run(filepath.Join(r.BinDir(), exe("llama-server")), append(r.serverArgs(m, ramGB, port, false), sameSite...))
 }
