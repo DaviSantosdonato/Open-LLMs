@@ -73,9 +73,14 @@ func ContextSize(path string, ramGB float64, bytesPerVal int) int {
 }
 
 // CtxFor e o contexto do llama.cpp (cache KV em F16) para o modelo m. O
-// arquivo de visao tambem ocupa RAM: com ele sobra menos para a conversa.
+// arquivo de visao tambem ocupa RAM: com ele sobra menos para a conversa. E o
+// llama.cpp monta uma segunda copia dos pesos, reorganizada para o processador,
+// do tamanho da IA (medido: o Qwen3 4B ocupava 9,8 GB com 32 mil tokens).
 func (r Runner) CtxFor(m catalog.Model, ramGB float64, vision bool) int {
 	if st, err := os.Stat(r.VisionPath(m)); vision && err == nil {
+		ramGB -= float64(st.Size()) / (1 << 30)
+	}
+	if st, err := os.Stat(r.ModelPath(m)); err == nil {
 		ramGB -= float64(st.Size()) / (1 << 30)
 	}
 	return ContextSize(r.ModelPath(m), ramGB, 2)
