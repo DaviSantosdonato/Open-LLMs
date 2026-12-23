@@ -14,21 +14,27 @@ type Model struct {
 	OwnMotor bool    // roda tambem no motor proprio do Open-LLMs
 	Home     string  // repositorio Open-* da familia
 	Local    bool    // convertida pelo usuario (nao baixa de lugar nenhum)
+	Vision   string  // arquivo de visao (mmproj) no mesmo repositorio; vazio: so le texto
+	VisionGB float64 // tamanho do arquivo de visao
 }
+
+// Sees diz se a IA entende imagens (sempre pelo llama.cpp).
+func (m Model) Sees() bool { return m.Vision != "" }
 
 // MinRAM e a RAM total recomendada para rodar com folga (modelo + sistema + contexto).
 func (m Model) MinRAM() int { return int(math.Ceil(m.SizeGB*1.4 + 4)) }
 
 var Models = []Model{
-	{ID: "gemma4-12b", Family: "Gemma 4", Label: "Gemma 4 12B", Repo: "google/gemma-4-12B-it-qat-q4_0-gguf", File: "gemma-4-12b-it-qat-q4_0.gguf", SizeGB: 7.0, Strong: "A mais esperta da lista: escreve, explica e raciocina muito bem.", OwnMotor: true, Home: "Open-Gemma4"},
+	{ID: "gemma4-12b", Family: "Gemma 4", Label: "Gemma 4 12B", Repo: "google/gemma-4-12B-it-qat-q4_0-gguf", File: "gemma-4-12b-it-qat-q4_0.gguf", SizeGB: 7.0, Strong: "A mais esperta da lista: escreve, explica e raciocina muito bem.", OwnMotor: true, Home: "Open-Gemma4", Vision: "mmproj-gemma-4-12b-it-qat-q4_0.gguf", VisionGB: 0.18},
 	{ID: "gemma4-12b-q3", Family: "Gemma 4", Label: "Gemma 4 12B (Q3, mais leve)", Repo: "unsloth/gemma-4-12b-it-GGUF", File: "gemma-4-12b-it-Q3_K_M.gguf", SizeGB: 5.7, Strong: "O mesmo 12B, comprimido para caber em 12 GB de RAM.", Home: "Open-Gemma4"},
-	{ID: "gemma4-e4b", Family: "Gemma 4", Label: "Gemma 4 E4B", Repo: "google/gemma-4-E4B-it-qat-q4_0-gguf", File: "gemma-4-E4B_q4_0-it.gguf", SizeGB: 5.2, Strong: "Versão média do Gemma 4; segue instruções muito bem.", OwnMotor: true, Home: "Open-Gemma4"},
-	{ID: "gemma4-e2b", Family: "Gemma 4", Label: "Gemma 4 E2B", Repo: "google/gemma-4-E2B-it-qat-q4_0-gguf", File: "gemma-4-E2B_q4_0-it.gguf", SizeGB: 3.4, Strong: "O Gemma 4 pequeno: roda em PC com pouca RAM.", OwnMotor: true, Home: "Open-Gemma4"},
+	{ID: "gemma4-e4b", Family: "Gemma 4", Label: "Gemma 4 E4B", Repo: "google/gemma-4-E4B-it-qat-q4_0-gguf", File: "gemma-4-E4B_q4_0-it.gguf", SizeGB: 5.2, Strong: "Versão média do Gemma 4; segue instruções muito bem.", OwnMotor: true, Home: "Open-Gemma4", Vision: "gemma-4-E4B-it-mmproj.gguf", VisionGB: 0.99},
+	{ID: "gemma4-e2b", Family: "Gemma 4", Label: "Gemma 4 E2B", Repo: "google/gemma-4-E2B-it-qat-q4_0-gguf", File: "gemma-4-E2B_q4_0-it.gguf", SizeGB: 3.4, Strong: "O Gemma 4 pequeno: roda em PC com pouca RAM.", OwnMotor: true, Home: "Open-Gemma4", Vision: "gemma-4-E2B-it-mmproj.gguf", VisionGB: 0.99},
 
 	{ID: "qwen3-8b", Family: "Qwen3", Label: "Qwen3 8B", Repo: "Qwen/Qwen3-8B-GGUF", File: "Qwen3-8B-Q4_K_M.gguf", SizeGB: 5.03, Strong: "Melhor qualidade geral da faixa; bom em código e raciocínio.", OwnMotor: true, Home: "Open-Qwen3"},
 	{ID: "qwen3-4b", Family: "Qwen3", Label: "Qwen3 4B", Repo: "Qwen/Qwen3-4B-GGUF", File: "Qwen3-4B-Q4_K_M.gguf", SizeGB: 2.5, Strong: "Equilíbrio entre qualidade e velocidade.", OwnMotor: true, Home: "Open-Qwen3"},
 	{ID: "qwen3-1.7b", Family: "Qwen3", Label: "Qwen3 1.7B", Repo: "Qwen/Qwen3-1.7B-GGUF", File: "Qwen3-1.7B-Q8_0.gguf", SizeGB: 1.83, Strong: "Leve e rápido; bom para chat simples.", OwnMotor: true, Home: "Open-Qwen3"},
 	{ID: "qwen3-0.6b", Family: "Qwen3", Label: "Qwen3 0.6B", Repo: "Qwen/Qwen3-0.6B-GGUF", File: "Qwen3-0.6B-Q8_0.gguf", SizeGB: 0.64, Strong: "Ultraleve; roda até em PC bem fraco.", OwnMotor: true, Home: "Open-Qwen3"},
+	{ID: "qwen3-vl-2b", Family: "Qwen3", Label: "Qwen3-VL 2B", Repo: "Qwen/Qwen3-VL-2B-Instruct-GGUF", File: "Qwen3VL-2B-Instruct-Q4_K_M.gguf", SizeGB: 1.11, Strong: "Pequena e feita para ver imagens: descreve fotos e lê textos nelas.", Home: "Open-Qwen3", Vision: "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf", VisionGB: 0.45},
 
 	{ID: "llama3.1-8b", Family: "Llama", Label: "Llama 3.1 8B", Repo: "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF", File: "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", SizeGB: 4.92, Strong: "Padrão confiável para chat geral e tarefas do dia a dia.", OwnMotor: true, Home: "Open-Llama"},
 	{ID: "llama3.2-3b", Family: "Llama", Label: "Llama 3.2 3B", Repo: "bartowski/Llama-3.2-3B-Instruct-GGUF", File: "Llama-3.2-3B-Instruct-Q4_K_M.gguf", SizeGB: 2.02, Strong: "Bom equilíbrio para chat e resumo em notebook simples.", OwnMotor: true, Home: "Open-Llama"},

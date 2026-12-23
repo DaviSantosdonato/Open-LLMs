@@ -31,6 +31,8 @@ type Entry struct {
 	Strong   string  `json:"descricao"`
 	OwnMotor bool    `json:"motor_proprio"`
 	By       string  `json:"enviado_por,omitempty"`
+	Vision   string  `json:"arquivo_visao,omitempty"` // mmproj, nas IAs que veem imagens
+	VisionGB float64 `json:"gb_visao,omitempty"`
 }
 
 // Catalog e o conteudo de catalogo.json.
@@ -91,9 +93,13 @@ func addRemote(b []byte) {
 		if desc == "" {
 			desc = "Convertida pela comunidade do Open-LLMs."
 		}
+		if filepath.Base(e.Vision) != e.Vision {
+			e.Vision, e.VisionGB = "", 0 // sem arquivo de visao, ou caminho estranho
+		}
 		Models = append(Models, Model{
 			ID: e.ID, Family: RemoteFamily, Label: e.Label, Repo: e.Repo, File: e.File,
 			SizeGB: e.SizeGB, Strong: desc, OwnMotor: e.OwnMotor,
+			Vision: e.Vision, VisionGB: e.VisionGB,
 		})
 	}
 }

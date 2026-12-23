@@ -5,6 +5,7 @@ mod brain;
 mod coach;
 mod converter;
 mod engine;
+mod images;
 mod llm;
 mod mcp;
 mod mcp_auth;

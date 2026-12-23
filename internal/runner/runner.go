@@ -35,6 +35,25 @@ func (r Runner) HasModel(m catalog.Model) bool {
 	return err == nil
 }
 
+// VisionPath e onde fica o arquivo de visao da IA. Leva o nome do arquivo da
+// IA porque varios repositorios chamam o deles so de "mmproj-F16.gguf".
+func (r Runner) VisionPath(m catalog.Model) string {
+	return filepath.Join(r.ModelDir(), "visao", filepath.FromSlash(m.File))
+}
+
+func (r Runner) HasVision(m catalog.Model) bool {
+	_, err := os.Stat(r.VisionPath(m))
+	return err == nil
+}
+
+// RemoveModel apaga a IA do disco, com o arquivo de visao dela se houver.
+func (r Runner) RemoveModel(m catalog.Model) error {
+	if err := os.Remove(r.VisionPath(m)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Remove(r.ModelPath(m))
+}
+
 func (r Runner) HasEngine() bool {
 	_, err := os.Stat(filepath.Join(r.BinDir(), exe("llama-server")))
 	return err == nil
@@ -99,8 +118,24 @@ func (r Runner) InstallModelCtx(ctx context.Context, m catalog.Model, prog fetch
 	return fetch.DownloadCtx(ctx, url, r.ModelPath(m), prog)
 }
 
-func (r Runner) args(m catalog.Model, ramGB float64) []string {
-	return []string{"-m", r.ModelPath(m), "-c", fmt.Sprint(r.CtxFor(m, ramGB)), "-ngl", "0", "--jinja"}
+// InstallVisionCtx baixa o arquivo de visao da IA, se ainda nao estiver baixado.
+func (r Runner) InstallVisionCtx(ctx context.Context, m catalog.Model, prog fetch.Progress) error {
+	if !m.Sees() {
+		return fmt.Errorf("%s so le texto", m.Label)
+	}
+	if r.HasVision(m) {
+		return nil
+	}
+	url := fmt.Sprintf("https://huggingface.co/%s/resolve/main/%s", m.Repo, m.Vision)
+	return fetch.DownloadCtx(ctx, url, r.VisionPath(m), prog)
+}
+
+func (r Runner) args(m catalog.Model, ramGB float64, vision bool) []string {
+	a := []string{"-m", r.ModelPath(m), "-c", fmt.Sprint(r.CtxFor(m, ramGB, vision)), "-ngl", "0", "--jinja"}
+	if vision {
+		a = append(a, "--mmproj", r.VisionPath(m), "--no-mmproj-offload")
+	}
+	return a
 }
 
 func run(path string, args []string) error {
@@ -111,17 +146,18 @@ func run(path string, args []string) error {
 
 // Chat abre o chat do llama.cpp no proprio terminal.
 func (r Runner) Chat(m catalog.Model, ramGB float64) error {
-	return run(filepath.Join(r.BinDir(), exe("llama-cli")), r.args(m, ramGB))
+	return run(filepath.Join(r.BinDir(), exe("llama-cli")), r.args(m, ramGB, false))
 }
 
-// ServerCommand monta o llama-server (sem iniciar), para rodar em segundo plano.
-func (r Runner) ServerCommand(m catalog.Model, ramGB float64, port int) *exec.Cmd {
-	a := append(r.args(m, ramGB), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+// ServerCommand monta o llama-server (sem iniciar), para rodar em segundo
+// plano. Com vision, ele tambem entende imagens.
+func (r Runner) ServerCommand(m catalog.Model, ramGB float64, port int, vision bool) *exec.Cmd {
+	a := append(r.args(m, ramGB, vision), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
 	return exec.Command(filepath.Join(r.BinDir(), exe("llama-server")), a...)
 }
 
 // Serve sobe a interface web + API compativel com OpenAI.
 func (r Runner) Serve(m catalog.Model, ramGB float64, port int) error {
-	a := append(r.args(m, ramGB), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
+	a := append(r.args(m, ramGB, false), "--host", "127.0.0.1", "--port", fmt.Sprint(port))
 	return run(filepath.Join(r.BinDir(), exe("llama-server")), a)
 }

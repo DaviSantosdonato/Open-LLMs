@@ -95,6 +95,9 @@ func main() {
 			if app.R.HasModel(m) {
 				have = "*"
 			}
+			if m.Sees() {
+				fit += ", vê imagens"
+			}
 			fmt.Printf("%s %-16s %-30s %5.1f GB   %s\n", have, m.ID, m.Label, m.SizeGB, fit)
 		}
 		fmt.Println("\n* ja baixado")

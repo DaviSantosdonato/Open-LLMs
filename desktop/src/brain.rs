@@ -269,7 +269,7 @@ impl App {
                     base_url: base.clone(),
                     model: model.clone(),
                     system: String::new(),
-                    messages: vec![("user".into(), prompt.clone())],
+                    messages: vec![llm::ChatMsg::new("user", prompt.clone())],
                     extra: Some(serde_json::json!({ "open_llms": x })),
                     api_key: String::new(),
                 };

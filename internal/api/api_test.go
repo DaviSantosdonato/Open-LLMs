@@ -61,7 +61,7 @@ type tester struct {
 func newTester(t *testing.T) *tester {
 	tt := &tester{}
 	tt.s = New(runner.Runner{Home: t.TempDir()}, sys.Info{CPU: "Teste", RAMGB: 16, Threads: 4}, "v9.9.9")
-	tt.s.Open = func(ctx context.Context, r runner.Runner, m catalog.Model, ram float64, motor bool, prog func(string, int64, int64)) (backend.Backend, error) {
+	tt.s.Open = func(ctx context.Context, r runner.Runner, m catalog.Model, ram float64, motor, vision bool, prog func(string, int64, int64)) (backend.Backend, error) {
 		if m.ID == "qwen3-8b" {
 			return nil, errors.New("arquivo corrompido")
 		}
@@ -74,6 +74,9 @@ func newTester(t *testing.T) *tester {
 		eng := "llama"
 		if motor {
 			eng = "motor"
+		}
+		if vision {
+			eng += "+visao"
 		}
 		tt.opens = append(tt.opens, m.ID+"/"+eng)
 		return &fake{t: tt, motor: motor}, nil

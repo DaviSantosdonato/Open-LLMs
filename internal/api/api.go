@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +30,7 @@ import (
 
 // Opener abre uma IA (baixando o que faltar). prog recebe o que esta
 // acontecendo e o andamento em bytes.
-type Opener func(ctx context.Context, r runner.Runner, m catalog.Model, ramGB float64, motor bool, prog func(label string, done, total int64)) (backend.Backend, error)
+type Opener func(ctx context.Context, r runner.Runner, m catalog.Model, ramGB float64, motor, vision bool, prog func(label string, done, total int64)) (backend.Backend, error)
 
 type Server struct {
 	R       runner.Runner
@@ -43,6 +44,7 @@ type Server struct {
 	be     backend.Backend
 	active string // id da IA carregada
 	motor  bool
+	vision bool          // carregada com o arquivo de visao
 	cached []backend.Msg // conversa que o motor tem no cache
 	status string        // o que esta fazendo agora (para /v1/status)
 	steers map[string]*steer
@@ -64,7 +66,7 @@ func New(r runner.Runner, info sys.Info, version string) *Server {
 }
 
 // OpenBackend instala o que faltar e abre a IA no motor escolhido.
-func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram float64, motor bool, prog func(string, int64, int64)) (backend.Backend, error) {
+func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram float64, motor, vision bool, prog func(string, int64, int64)) (backend.Backend, error) {
 	step := func(label string) func(int64, int64) { return func(d, t int64) { prog(label, d, t) } }
 	if !motor && !r.HasEngine() {
 		if err := r.InstallEngineCtx(ctx, step("Instalando o llama.cpp")); err != nil {
@@ -76,6 +78,11 @@ func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram flo
 			return nil, err
 		}
 	}
+	if vision && !r.HasVision(mo) {
+		if err := r.InstallVisionCtx(ctx, mo, step("Baixando a visão de "+mo.Label)); err != nil {
+			return nil, err
+		}
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -83,7 +90,7 @@ func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram flo
 	if motor {
 		return backend.OpenMotor(r.ModelPath(mo), ram)
 	}
-	return backend.StartLlama(r, mo, ram)
+	return backend.StartLlama(r, mo, ram, vision)
 }
 
 // Listen atende em 127.0.0.1:port (0 = porta livre) e devolve a porta.
@@ -153,6 +160,9 @@ type extraInfo struct {
 	MotorProp  bool    `json:"motor_proprio"`
 	Convertida bool    `json:"convertida"`
 	Carregada  bool    `json:"carregada"`
+	Visao      bool    `json:"visao"`              // entende imagens
+	VisaoGB    float64 `json:"visao_gb,omitempty"` // arquivo a mais, baixado na primeira imagem
+	VisaoBaix  bool    `json:"visao_baixada,omitempty"`
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +173,8 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	for _, m := range catalog.Models {
 		data = append(data, modelInfo{m.ID, "model", 0, "open-llms", extraInfo{
 			m.Label, m.Family, m.Strong, m.SizeGB, m.MinRAM(), m.Fit(s.Info.RAMGB),
-			s.R.HasModel(m), m.OwnMotor, m.Local, m.ID == active}})
+			s.R.HasModel(m), m.OwnMotor, m.Local, m.ID == active,
+			m.Sees(), m.VisionGB, m.Sees() && s.R.HasVision(m)}})
 	}
 	// as IAs treinadas aparecem como IAs novas: "base+nome"
 	for _, li := range s.savedLoras() {
@@ -173,7 +184,8 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, modelInfo{m.ID + "+" + li.Nome, "model", li.Data.Unix(), "open-llms", extraInfo{
 			m.Label + " + " + li.Nome, m.Family, fmt.Sprintf("Treinada com %d exemplos.", li.Exemplos), m.SizeGB, m.MinRAM(),
-			m.Fit(s.Info.RAMGB), s.R.HasModel(m), true, m.Local, false}})
+			m.Fit(s.Info.RAMGB), s.R.HasModel(m), true, m.Local, false,
+			false, 0, false}}) // o treino so roda no motor proprio, que nao ve
 	}
 	writeJSON(w, map[string]any{"object": "list", "data": data})
 }
@@ -221,32 +233,13 @@ type chatReq struct {
 	} `json:"open_llms"`
 }
 
-// text aceita conteudo em texto ou na forma de partes [{type:text,text:...}].
-func text(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	json.Unmarshal(raw, &parts)
-	var b strings.Builder
-	for _, p := range parts {
-		if p.Text != "" {
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
-}
-
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	var req chatReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
+		if big := (*http.MaxBytesError)(nil); errors.As(err, &big) {
+			fail(w, 413, fmt.Sprintf("o pedido passa de %d MB: mande menos imagens, ou menores", maxBody>>20))
+			return
+		}
 		fail(w, 400, "pedido invalido: "+err.Error())
 		return
 	}
@@ -264,26 +257,48 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 
 	var system []string
 	var hist []backend.Msg
+	images := 0
 	for _, m := range req.Messages {
-		t := text(m.Content)
+		msg, err := content(m.Role, m.Content)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		images += msg.Images()
+		t := msg.Content
 		switch m.Role {
 		case "system", "developer":
 			if strings.TrimSpace(t) != "" {
 				system = append(system, t)
 			}
 		case "assistant":
-			hist = append(hist, backend.Msg{Role: "assistant", Content: t})
+			hist = append(hist, msg)
 		default: // user, tool
 			if n := len(hist); n > 0 && hist[n-1].Role == "user" {
-				hist[n-1].Content += "\n\n" + t
+				hist[n-1].Join(msg)
 			} else {
-				hist = append(hist, backend.Msg{Role: "user", Content: t})
+				hist = append(hist, msg)
 			}
 		}
 	}
 	if len(hist) == 0 || hist[len(hist)-1].Role != "user" {
 		fail(w, 400, "a conversa precisa terminar com uma mensagem do usuario")
 		return
+	}
+	vision := images > 0
+	if vision {
+		switch {
+		case !mo.Sees():
+			fail(w, 400, fmt.Sprintf("a IA %s nao ve imagens. As que veem: %s", mo.ID, strings.Join(seers(), ", ")))
+			return
+		case req.Extra.Lora != "":
+			fail(w, 400, "as IAs treinadas so leem texto; para mandar imagens, use "+mo.ID)
+			return
+		case req.Extra.Ajuste != nil:
+			fail(w, 400, "o ajuste de comportamento nao funciona em conversas com imagem")
+			return
+		}
+		motor = false // o motor proprio so le texto
 	}
 	// "lembra que..." vai para a memoria, em qualquer app que use a API
 	// memoria automatica: so para mensagens que a pessoa escreveu (nao
@@ -306,7 +321,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.gen.Lock()
 	defer s.gen.Unlock()
 
-	be, err := s.ensure(r.Context(), mo, motor, out.status)
+	be, err := s.ensure(r.Context(), mo, motor, vision, out.status)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -484,7 +499,7 @@ func (s *Server) measure(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gen.Lock()
 	defer s.gen.Unlock()
-	be, err := s.ensure(r.Context(), mo, true, func(string, int64, int64) {})
+	be, err := s.ensure(r.Context(), mo, true, false, func(string, int64, int64) {})
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -572,17 +587,18 @@ func same(a, b []backend.Msg) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Role != b[i].Role || strings.TrimSpace(a[i].Content) != strings.TrimSpace(b[i].Content) {
+		if a[i].Role != b[i].Role || strings.TrimSpace(a[i].Content) != strings.TrimSpace(b[i].Content) || !slices.Equal(a[i].Parts, b[i].Parts) {
 			return false
 		}
 	}
 	return true
 }
 
-// ensure deixa a IA pedida carregada, no motor pedido.
-func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, status func(string, int64, int64)) (backend.Backend, error) {
+// ensure deixa a IA pedida carregada, no motor pedido. Carregada com a visao
+// ela tambem responde texto, entao so recarrega se a visao estiver faltando.
+func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor, vision bool, status func(string, int64, int64)) (backend.Backend, error) {
 	s.mu.Lock()
-	if s.be != nil && s.active == mo.ID && s.motor == motor {
+	if s.be != nil && s.active == mo.ID && s.motor == motor && (s.vision || !vision) {
 		be := s.be
 		s.mu.Unlock()
 		return be, nil
@@ -599,7 +615,7 @@ func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, statu
 	s.mu.Unlock()
 
 	last := time.Time{}
-	be, err := s.Open(ctx, s.R, mo, s.Info.RAMGB, motor, func(label string, done, total int64) {
+	be, err := s.Open(ctx, s.R, mo, s.Info.RAMGB, motor, vision, func(label string, done, total int64) {
 		s.mu.Lock()
 		s.status = label
 		s.mu.Unlock()
@@ -619,7 +635,7 @@ func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, statu
 	if err != nil {
 		return nil, err
 	}
-	s.be, s.active, s.motor = be, mo.ID, motor
+	s.be, s.active, s.motor, s.vision = be, mo.ID, motor, vision
 	return be, nil
 }
 

@@ -212,7 +212,7 @@ fn engine_err(e: ureq::Error) -> String {
 /// Uma resposta inteira da treinadora.
 fn ask(cfg: &Cfg, msgs: &[(String, String)], cancel: &Arc<AtomicBool>) -> Result<String, String> {
     let mut req = cfg.chat.clone();
-    req.messages = msgs.to_vec();
+    req.messages = msgs.iter().map(|(r, t)| llm::ChatMsg::new(r, t)).collect();
     let mut out = String::new();
     let mut err = None;
     llm::stream_chat(req, cancel.clone(), |ev| match ev {

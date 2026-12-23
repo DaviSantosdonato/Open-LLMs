@@ -72,7 +72,11 @@ func ContextSize(path string, ramGB float64, bytesPerVal int) int {
 	return MinCtx
 }
 
-// CtxFor e o contexto do llama.cpp (cache KV em F16) para o modelo m.
-func (r Runner) CtxFor(m catalog.Model, ramGB float64) int {
+// CtxFor e o contexto do llama.cpp (cache KV em F16) para o modelo m. O
+// arquivo de visao tambem ocupa RAM: com ele sobra menos para a conversa.
+func (r Runner) CtxFor(m catalog.Model, ramGB float64, vision bool) int {
+	if st, err := os.Stat(r.VisionPath(m)); vision && err == nil {
+		ramGB -= float64(st.Size()) / (1 << 30)
+	}
 	return ContextSize(r.ModelPath(m), ramGB, 2)
 }

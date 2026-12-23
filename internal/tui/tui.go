@@ -367,7 +367,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Cmd, bool) {
 	if m.confirm >= 0 {
 		mo := catalog.Models[m.confirm]
 		if s == "s" || s == "S" {
-			if err := os.Remove(m.r.ModelPath(mo)); err != nil {
+			if err := m.r.RemoveModel(mo); err != nil {
 				m.notice = sErr.Render("Não consegui apagar: " + err.Error())
 			} else {
 				m.notice = sOK.Render(mo.Label + " apagada do disco.")
@@ -701,7 +701,7 @@ var loadFn = func(r runner.Runner, mo catalog.Model, ram float64, motor bool) {
 	if motor {
 		be, err = backend.OpenMotor(r.ModelPath(mo), ram)
 	} else {
-		be, err = backend.StartLlama(r, mo, ram)
+		be, err = backend.StartLlama(r, mo, ram, false)
 	}
 	prog.Send(loadedMsg{be: be, err: err})
 }

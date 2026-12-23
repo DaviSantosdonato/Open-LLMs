@@ -45,8 +45,8 @@ func TestIAsDeVerdade(t *testing.T) {
 				return strings.TrimSpace(sb.String()), st
 			}
 			// conversa reaberta: o motor nunca viu as duas primeiras mensagens
-			got, _ := ask([]Msg{{"user", "My name is Davi and I live in Recife. Reply with just: OK."}, {"assistant", "OK"},
-				{"user", "What is my name and my city? Answer in a few words."}})
+			got, _ := ask([]Msg{{Role: "user", Content: "My name is Davi and I live in Recife. Reply with just: OK."}, {Role: "assistant", Content: "OK"},
+				{Role: "user", Content: "What is my name and my city? Answer in a few words."}})
 			t.Logf("reaberta: %q", got)
 			if !strings.Contains(got, "Davi") || !strings.Contains(got, "Recife") {
 				t.Errorf("nao lembrou da conversa reaberta: %q", got)
@@ -55,9 +55,9 @@ func TestIAsDeVerdade(t *testing.T) {
 			m.Reset()
 			t0 := time.Now()
 			got, st := ask([]Msg{
-				{"user", "Remember this: the secret code is 4817. Reply with just: OK."}, {"assistant", "OK"},
-				{"user", "Read this text and reply with just: OK.\n\n" + filler.String()}, {"assistant", "OK"},
-				{"user", "What is the secret code I told you at the start? Answer with just the number."}})
+				{Role: "user", Content: "Remember this: the secret code is 4817. Reply with just: OK."}, {Role: "assistant", Content: "OK"},
+				{Role: "user", Content: "Read this text and reply with just: OK.\n\n" + filler.String()}, {Role: "assistant", Content: "OK"},
+				{Role: "user", Content: "What is the secret code I told you at the start? Answer with just the number."}})
 			t.Logf("longa: %q (contexto %d de %d tokens, %.0fs)", got, st.Ctx, m.CtxMax(), time.Since(t0).Seconds())
 			if !strings.Contains(got, "4817") {
 				t.Errorf("perdeu o codigo na conversa longa: %q", got)

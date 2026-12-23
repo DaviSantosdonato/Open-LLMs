@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -19,13 +20,65 @@ import (
 
 	"github.com/OpenWorld-lab/Open-LLMs/internal/catalog"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/chat"
+	"github.com/OpenWorld-lab/Open-LLMs/internal/picture"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/runner"
 	"github.com/OpenWorld-lab/Open-LLMs/model"
 )
 
 type Msg struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string
+	Content string // o texto (o das partes tambem, quando ha imagens)
+	Parts   []Part // so nas mensagens com imagem: texto e imagens, na ordem
+}
+
+// Part e um pedaco de uma mensagem com imagem: um texto ou uma imagem
+// (data:image/png;base64,...).
+type Part struct{ Text, Image string }
+
+// Images conta as imagens da mensagem.
+func (m Msg) Images() int {
+	n := 0
+	for _, p := range m.Parts {
+		if p.Image != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// Join acrescenta outra mensagem no fim desta.
+func (m *Msg) Join(o Msg) {
+	if m.Parts != nil || o.Parts != nil {
+		m.Parts = append(m.parts(), o.parts()...)
+	}
+	m.Content += "\n\n" + o.Content
+}
+
+func (m Msg) parts() []Part {
+	if m.Parts != nil || m.Content == "" {
+		return m.Parts
+	}
+	return []Part{{Text: m.Content}}
+}
+
+// MarshalJSON escreve a mensagem no formato da API de chat.
+func (m Msg) MarshalJSON() ([]byte, error) {
+	var content any = m.Content
+	if m.Parts != nil {
+		list := []any{}
+		for _, p := range m.Parts {
+			if p.Image != "" {
+				list = append(list, map[string]any{"type": "image_url", "image_url": map[string]string{"url": p.Image}})
+			} else {
+				list = append(list, map[string]string{"type": "text", "text": p.Text})
+			}
+		}
+		content = list
+	}
+	return json.Marshal(struct {
+		Role    string `json:"role"`
+		Content any    `json:"content"`
+	}{m.Role, content})
 }
 
 type Stats struct {
@@ -76,9 +129,10 @@ func freePort() int {
 }
 
 // StartLlama sobe o llama-server em segundo plano e espera o modelo carregar.
-func StartLlama(r runner.Runner, m catalog.Model, ramGB float64) (*Llama, error) {
+// Com vision, sobe junto o arquivo de visao (que ja tem que estar baixado).
+func StartLlama(r runner.Runner, m catalog.Model, ramGB float64, vision bool) (*Llama, error) {
 	port := freePort()
-	cmd := r.ServerCommand(m, ramGB, port)
+	cmd := r.ServerCommand(m, ramGB, port, vision)
 	os.MkdirAll(filepath.Join(r.Home, "logs"), 0o755)
 	logPath := filepath.Join(r.Home, "logs", "llama-server.log")
 	if f, err := os.Create(logPath); err == nil {
@@ -87,7 +141,7 @@ func StartLlama(r runner.Runner, m catalog.Model, ramGB float64) (*Llama, error)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	l := &Llama{cmd: cmd, port: port, ctxMax: r.CtxFor(m, ramGB), done: make(chan struct{})}
+	l := &Llama{cmd: cmd, port: port, ctxMax: r.CtxFor(m, ramGB, vision), done: make(chan struct{})}
 	go func() { cmd.Wait(); close(l.done) }()
 	deadline := time.Now().Add(15 * time.Minute)
 	for time.Now().Before(deadline) {
@@ -144,6 +198,15 @@ func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
+		if e.Error.Message != "" {
+			return Stats{}, fmt.Errorf("llama.cpp respondeu %s: %s", resp.Status, e.Error.Message)
+		}
 		return Stats{}, fmt.Errorf("llama.cpp respondeu %s", resp.Status)
 	}
 	var st Stats
@@ -348,17 +411,27 @@ func (m *Motor) replay(ctx context.Context, prev []Msg, budget int) error {
 	return nil
 }
 
+// ImageTokens e o maximo que uma imagem ja preparada ocupa na conversa (um
+// token a cada 32x32 pontos, nas IAs que mais gastam).
+const ImageTokens = picture.MaxPixels / (32 * 32)
+
 // Trim tira as mensagens mais antigas ate a conversa caber em uns 3/4 do
-// contexto (conta uns 3 caracteres por token, por seguranca), sempre
-// mantendo a ultima mensagem.
+// contexto (conta uns 3 caracteres por token, por seguranca, e cada imagem
+// pelo maximo de tokens dela), sempre mantendo as instrucoes de sistema do
+// comeco e a ultima mensagem.
 func Trim(hist []Msg, ctxMax int) []Msg {
+	size := func(m Msg) int { return len(m.Content) + m.Images()*ImageTokens*3 }
 	budget := ctxMax * 3 / 4 * 3
+	if len(hist) > 1 && hist[0].Role == "system" {
+		rest := Trim(hist[1:], max(0, ctxMax-size(hist[0])*4/9)) // o que sobra do budget
+		return append([]Msg{hist[0]}, rest...)
+	}
 	total := 0
 	for _, h := range hist {
-		total += len(h.Content)
+		total += size(h)
 	}
 	for len(hist) > 1 && total > budget {
-		total -= len(hist[0].Content)
+		total -= size(hist[0])
 		hist = hist[1:]
 	}
 	for len(hist) > 1 && hist[0].Role == "assistant" {

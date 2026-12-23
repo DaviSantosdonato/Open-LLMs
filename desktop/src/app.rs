@@ -1,15 +1,18 @@
 //! A janela: barra de titulo, menu lateral, a tela de nova sessao, as sessoes e o chat do agente.
-use crate::agent::{agent_system, chat_history, reply_commands, run_step, tool_report};
+use crate::agent::{
+    agent_system, chat_history, drop_images, reply_commands, run_step, tool_report,
+};
 use crate::engine::{self, CatModel, EngineEvent};
-use crate::llm::{self, ChatRequest, LlmEvent};
+use crate::llm::{self, ChatMsg, ChatRequest, LlmEvent};
 use crate::model::*;
 use crate::theme::{self, body, ic, icon_font, mono, strong, Palette};
 use crate::tools;
-use crate::{mcp, plugins, skills, update};
+use crate::{images, mcp, plugins, skills, update};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Rect, Response,
     Sense, Stroke, StrokeKind, UiBuilder,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -424,6 +427,8 @@ pub struct App {
     pub draft: String,
     pub drafts: HashMap<u64, String>,
     pub attachments: Vec<PathBuf>,
+    /// Miniaturas das imagens da conversa (None: o arquivo sumiu).
+    thumbs: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
     pub tx: Sender<Bg>,
     rx: Receiver<Bg>,
     pub streams: HashMap<u64, Arc<AtomicBool>>,
@@ -527,7 +532,9 @@ impl App {
             sidebar_narrow_open: false,
             draft: String::new(),
             drafts: HashMap::new(),
-            attachments: Vec::new(),
+            // --anexar: arquivo que vai junto com o --enviar (testes)
+            attachments: arg("--anexar").map(PathBuf::from).into_iter().collect(),
+            thumbs: Default::default(),
             tx,
             rx,
             streams: HashMap::new(),
@@ -971,7 +978,20 @@ impl App {
         if let Some(c) = self.streams.remove(&sid) {
             c.store(true, Ordering::Relaxed);
         }
+        let gone: Vec<String> = self
+            .st
+            .session(sid)
+            .map(|s| s.messages.iter().flat_map(|m| m.images.clone()).collect())
+            .unwrap_or_default();
         self.st.sessions.retain(|s| s.id != sid);
+        // as imagens vao junto, menos as que outra sessao tambem usa
+        for i in gone {
+            let used = |s: &Session| s.messages.iter().any(|m| m.images.contains(&i));
+            if !self.st.sessions.iter().any(used) {
+                images::remove(&i);
+                self.thumbs.borrow_mut().remove(&i);
+            }
+        }
         self.kernels.remove(&sid);
         self.terms.remove(&sid);
         self.files.remove(&sid);
@@ -981,7 +1001,39 @@ impl App {
         self.dirty = true;
     }
 
+    /// A IA escolhida entende imagens? (Fora do catalogo, quem responde e o motor.)
+    fn sees(&self) -> bool {
+        self.catalog
+            .iter()
+            .find(|m| m.id == self.st.model)
+            .is_none_or(|m| m.visao)
+    }
+
+    /// Por que os anexos nao podem ir agora ("" se podem).
+    fn attachment_problem(&self) -> String {
+        let n = self
+            .attachments
+            .iter()
+            .filter(|a| images::is_image(a))
+            .count();
+        if n > images::MAX {
+            format!("São no máximo {} imagens por mensagem", images::MAX)
+        } else if n > 0 && !self.sees() {
+            format!(
+                "{} não vê imagens: escolha uma IA com “vê imagens”",
+                self.model_label()
+            )
+        } else {
+            String::new()
+        }
+    }
+
     fn submit(&mut self, sid: Option<u64>) {
+        let problem = self.attachment_problem();
+        if !problem.is_empty() {
+            self.notify(problem); // o texto e os anexos continuam na caixa
+            return;
+        }
         let text = match sid {
             Some(id) => self.drafts.remove(&id).unwrap_or_default(),
             None => std::mem::take(&mut self.draft),
@@ -1044,14 +1096,29 @@ impl App {
             }
         }
         let mut shown = text.clone();
+        let mut pics = Vec::new();
         for a in std::mem::take(&mut self.attachments) {
+            if images::is_image(&a) {
+                let name = a
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                match images::store(&a) {
+                    Ok(i) => {
+                        pics.push(i);
+                        shown.push_str(&format!("\n📎 {name}"));
+                    }
+                    Err(e) => self.notify(format!("Não anexei {name}: {e}")),
+                }
+                continue;
+            }
             let body = std::fs::read_to_string(&a);
             if body.is_err() {
                 let name = a
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                self.notify(&format!("Não anexei {name}: só arquivos de texto (UTF-8)"));
+                self.notify(&format!("Não anexei {name}: só texto (UTF-8), PNG e JPG"));
             }
             if let Ok(body) = body {
                 context.push_str(&format!(
@@ -1078,6 +1145,7 @@ impl App {
             let mut m = Message::new(Role::User, shown);
             m.mode = mode;
             m.context = context;
+            m.images = pics;
             s.messages.push(m);
             s.updated = now_ts();
         }
@@ -1174,13 +1242,14 @@ impl App {
         let mut msgs = chat_history(&s.messages[s.context_start.min(s.messages.len())..]);
         if let Some(x) = extra {
             match msgs.last_mut() {
-                Some(last) if last.0 == "user" => {
-                    last.1.push_str("\n\n");
-                    last.1.push_str(&x);
+                Some(last) if last.role == "user" => {
+                    last.text.push_str("\n\n");
+                    last.text.push_str(&x);
                 }
-                _ => msgs.push(("user".into(), x)),
+                _ => msgs.push(ChatMsg::new("user", x)),
             }
         }
+        let blind = !self.sees() && drop_images(&mut msgs);
         if msgs.is_empty() {
             return;
         }
@@ -1193,6 +1262,11 @@ impl App {
             api_key: String::new(),
         };
         let label = self.model_label();
+        if blind {
+            self.notify(format!(
+                "{label} não vê imagens: vai só o texto da conversa"
+            ));
+        }
         if let Some(s) = self.st.session_mut(sid) {
             let mut m = Message::new(Role::Assistant, "");
             m.model = label;
@@ -2525,13 +2599,18 @@ impl App {
                         .unwrap_or_default()
                 })
                 .collect();
-            let line = format!("📎 {}   (click × to clear)", names.join(", "));
+            let problem = self.attachment_problem();
+            let (line, col) = if problem.is_empty() {
+                (format!("📎 {}", names.join(", ")), p.muted)
+            } else {
+                (format!("⚠ {problem}"), p.warn_ink)
+            };
             let r = ui.painter().text(
                 pos2(rect.left() + 16.0, cy - 30.0),
                 Align2::LEFT_CENTER,
                 truncate(&line, 90),
                 body(12.5),
-                p.muted,
+                col,
             );
             let x = Rect::from_center_size(pos2(r.right() + 14.0, r.center().y), vec2(18.0, 18.0));
             if ui
@@ -2814,6 +2893,14 @@ impl App {
         let sub = format!(
             "{} · {:.1} GB · pede {} GB de RAM",
             m.familia, m.tamanho_gb, m.ram_min_gb
+        )
+        .replace(
+            " de RAM",
+            if m.visao {
+                " de RAM · vê imagens"
+            } else {
+                " de RAM"
+            },
         )
         .replace(".0 GB", " GB")
         .replace('.', ",");
@@ -3223,6 +3310,59 @@ impl App {
         }
     }
 
+    /// As imagens de uma mensagem, em miniatura, alinhadas a direita.
+    fn message_images(&self, ui: &mut egui::Ui, p: &Palette, names: &[String], width: f32) {
+        let mut thumbs = self.thumbs.borrow_mut();
+        let pics: Vec<&egui::TextureHandle> = {
+            for n in names {
+                if !thumbs.contains_key(n) {
+                    let tex = images::thumb(n).map(|im| {
+                        let size = [im.width() as usize, im.height() as usize];
+                        ui.ctx().load_texture(
+                            n,
+                            egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw()),
+                            Default::default(),
+                        )
+                    });
+                    thumbs.insert(n.clone(), tex);
+                }
+            }
+            names.iter().filter_map(|n| thumbs[n].as_ref()).collect()
+        };
+        let size = |t: &egui::TextureHandle| {
+            let s = t.size_vec2();
+            s * (240.0 / s.x).min(180.0 / s.y).min(1.0)
+        };
+        let gap = 8.0;
+        let mut i = 0;
+        while i < pics.len() {
+            // uma linha: quantas couberem
+            let (mut j, mut w, mut h) = (i, 0.0_f32, 0.0_f32);
+            while j < pics.len() && (j == i || w + gap + size(pics[j]).x <= width * 0.78) {
+                w += size(pics[j]).x + if j > i { gap } else { 0.0 };
+                h = h.max(size(pics[j]).y);
+                j += 1;
+            }
+            let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+            let mut x = row.right() - w;
+            for t in &pics[i..j] {
+                let r = Rect::from_min_size(pos2(x, row.top()), size(t));
+                egui::Image::new(*t)
+                    .corner_radius(CornerRadius::same(10))
+                    .paint_at(ui, r);
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(10),
+                    Stroke::new(1.0_f32, p.panel_border),
+                    StrokeKind::Inside,
+                );
+                x += r.width() + gap;
+            }
+            ui.add_space(6.0);
+            i = j;
+        }
+    }
+
     fn transcript(&self, ui: &mut egui::Ui, p: &Palette, sid: u64, width: f32) -> Vec<Act> {
         let mut acts = Vec::new();
         let Some(s) = self.st.session(sid) else {
@@ -3234,6 +3374,7 @@ impl App {
             match m.role {
                 Role::User => {
                     let max_w = width * 0.78;
+                    self.message_images(ui, p, &m.images, width);
                     let galley = ui.painter().layout(
                         m.content.clone(),
                         body(15.5),

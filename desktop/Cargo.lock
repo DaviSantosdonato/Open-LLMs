@@ -1477,6 +1477,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2125,6 +2127,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "open-llms-app"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "chrono",
  "dirs",
  "eframe",

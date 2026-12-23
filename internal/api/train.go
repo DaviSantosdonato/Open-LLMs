@@ -248,7 +248,7 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		})
 	}
 	s.gen.Lock()
-	be, err := s.ensure(ctx, mo, true, func(string, int64, int64) {})
+	be, err := s.ensure(ctx, mo, true, false, func(string, int64, int64) {})
 	if err != nil {
 		s.gen.Unlock()
 		failJob(err)

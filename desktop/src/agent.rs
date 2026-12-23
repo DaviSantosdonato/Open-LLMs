@@ -1,8 +1,9 @@
 //! O jeito do agente trabalhar, igual no app e no teste do agente (medir):
 //! as instrucoes, a conversa que vai para a IA, os comandos da resposta,
 //! cada passo e o relatorio que volta para ela.
+use crate::llm::ChatMsg;
 use crate::model::{extract_commands, AgentMode, CmdStatus, Command, Message, Role};
-use crate::{mcp, skills, tools};
+use crate::{images, mcp, skills, tools};
 use std::path::Path;
 
 /// As instrucoes do modo, as extensoes e onde o agente esta.
@@ -21,9 +22,9 @@ pub fn agent_system(base: &str, ext: &str, dir: &Path) -> String {
     )
 }
 
-/// A conversa no formato da IA: (papel, texto), juntando mensagens seguidas do mesmo papel.
-pub fn chat_history(messages: &[Message]) -> Vec<(String, String)> {
-    let mut msgs: Vec<(String, String)> = Vec::new();
+/// A conversa no formato da IA, juntando mensagens seguidas do mesmo papel.
+pub fn chat_history(messages: &[Message]) -> Vec<ChatMsg> {
+    let mut msgs: Vec<ChatMsg> = Vec::new();
     for m in messages {
         if m.error {
             continue;
@@ -34,18 +35,38 @@ pub fn chat_history(messages: &[Message]) -> Vec<(String, String)> {
             Role::Tool => ("user", format!("Resultado dos comandos:\n{}", m.content)),
             Role::Note => continue,
         };
-        if content.trim().is_empty() {
+        if content.trim().is_empty() && m.images.is_empty() {
             continue;
         }
         match msgs.last_mut() {
-            Some(last) if last.0 == role => {
-                last.1.push_str("\n\n");
-                last.1.push_str(&content);
+            Some(last) if last.role == role => {
+                last.text.push_str("\n\n");
+                last.text.push_str(&content);
+                last.images.extend(m.images.iter().cloned());
+                // juntas podem passar do limite do motor: ficam as mais novas
+                let extra = last.images.len().saturating_sub(images::MAX);
+                last.images.drain(..extra);
             }
-            _ => msgs.push((role.to_string(), content)),
+            _ => msgs.push(ChatMsg {
+                images: m.images.clone(),
+                ..ChatMsg::new(role, content)
+            }),
         }
     }
     msgs
+}
+
+/// Troca as imagens por um aviso em texto, para uma IA que so le texto
+/// continuar a conversa. Diz se havia alguma.
+pub fn drop_images(msgs: &mut [ChatMsg]) -> bool {
+    let mut had = false;
+    for m in msgs.iter_mut().filter(|m| !m.images.is_empty()) {
+        m.images.clear();
+        m.text
+            .push_str("\n\n[aqui havia uma imagem que você não consegue ver]");
+        had = true;
+    }
+    had
 }
 
 /// Os comandos de uma resposta. Codigo e Depurar rodam comandos; todos os
@@ -123,4 +144,38 @@ pub fn tool_report(commands: &[Command]) -> String {
         }
     }
     r.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imagens_na_conversa() {
+        let user = |t: &str, i: &[&str]| {
+            let mut m = Message::new(Role::User, t);
+            m.images = i.iter().map(|s| s.to_string()).collect();
+            m
+        };
+        let mut failed = Message::new(Role::Assistant, "deu erro");
+        failed.error = true;
+        let many: Vec<String> = (0..images::MAX).map(|i| format!("{i}.png")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let msgs = [
+            user("", &["a.png"]),
+            Message::new(Role::Assistant, "um gato"),
+            user("e estas?", &["velha.png"]),
+            failed,
+            user("de novo", &many),
+        ];
+        let mut h = chat_history(&msgs);
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0].images, ["a.png"]);
+        assert_eq!(h[2].text, "e estas?\n\nde novo");
+        assert_eq!(h[2].images, many); // as mais novas, dentro do limite
+        assert!(drop_images(&mut h));
+        assert!(h.iter().all(|m| m.images.is_empty()));
+        assert!(h[0].text.contains("não consegue ver") && h[1].text == "um gato");
+        assert!(!drop_images(&mut h));
+    }
 }

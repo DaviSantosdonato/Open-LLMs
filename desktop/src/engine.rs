@@ -35,6 +35,9 @@ pub struct CatModel {
     pub convertida: bool,
     #[serde(default)]
     pub carregada: bool,
+    /// Entende imagens.
+    #[serde(default)]
+    pub visao: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

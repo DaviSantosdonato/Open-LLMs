@@ -115,6 +115,9 @@ pub struct Message {
     /// Text sent to the model but not shown (mentioned files and attachments).
     #[serde(default)]
     pub context: String,
+    /// Imagens anexadas: nomes dos arquivos na pasta "imagens" dos dados do app.
+    #[serde(default)]
+    pub images: Vec<String>,
     /// O raciocinio da IA antes da resposta (mostrado fechado).
     #[serde(default)]
     pub thinking: String,
@@ -134,6 +137,7 @@ impl Message {
             followed_up: false,
             error: false,
             context: String::new(),
+            images: Vec::new(),
             thinking: String::new(),
             stats: String::new(),
         }
@@ -676,6 +680,9 @@ mod tests_estado {
         assert_eq!(s.sessions[0].title, "Minha sessão");
         assert!(!s.providers.is_empty());
         assert_eq!(s.zoom, 1.0);
+        // mensagem de antes das imagens
+        let m: Message = serde_json::from_str(r#"{"role":"User","content":"oi"}"#).unwrap();
+        assert!(m.images.is_empty() && m.content == "oi");
     }
 
     #[test]
