@@ -2,6 +2,7 @@
 use crate::agent::{
     agent_system, chat_history, drop_images, reply_commands, run_step, tool_report,
 };
+use crate::attach::{self, Read};
 use crate::engine::{self, CatModel, EngineEvent};
 use crate::llm::{self, ChatMsg, ChatRequest, LlmEvent};
 use crate::model::*;
@@ -70,6 +71,7 @@ pub enum Bg {
     },
     PluginInstalled(Result<String, String>),
     Bring(crate::bring::BringEv),
+    Read(PathBuf, crate::attach::ReadEv),
     Docs(Result<crate::docs::Library, String>),
     McpLogin {
         name: String,
@@ -431,6 +433,7 @@ pub struct App {
     pub draft: String,
     pub drafts: HashMap<u64, String>,
     pub attachments: Vec<PathBuf>,
+    pub reads: HashMap<PathBuf, crate::attach::Read>,
     /// Miniaturas das imagens da conversa (None: o arquivo sumiu).
     thumbs: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
     pub tx: Sender<Bg>,
@@ -541,6 +544,7 @@ impl App {
             draft: String::new(),
             drafts: HashMap::new(),
             // --anexar: arquivo que vai junto com o --enviar (testes)
+            reads: HashMap::new(),
             attachments: arg("--anexar").map(PathBuf::from).into_iter().collect(),
             thumbs: Default::default(),
             tx,
@@ -1023,6 +1027,9 @@ impl App {
 
     /// Por que os anexos nao podem ir agora ("" se podem).
     fn attachment_problem(&self) -> String {
+        if let Some(e) = self.unreadable() {
+            return e;
+        }
         let n = self
             .attachments
             .iter()
@@ -1041,7 +1048,10 @@ impl App {
     }
 
     fn submit(&mut self, sid: Option<u64>) {
-        let problem = self.attachment_problem();
+        let mut problem = self.attachment_problem();
+        if let Some(r) = self.reading() {
+            problem = r;
+        }
         if !problem.is_empty() {
             self.notify(problem); // o texto e os anexos continuam na caixa
             return;
@@ -1110,11 +1120,8 @@ impl App {
         let mut shown = text.clone();
         let mut pics = Vec::new();
         for a in std::mem::take(&mut self.attachments) {
+            let name = attach::name(&a);
             if images::is_image(&a) {
-                let name = a
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
                 match images::store(&a) {
                     Ok(i) => {
                         pics.push(i);
@@ -1124,28 +1131,23 @@ impl App {
                 }
                 continue;
             }
-            let body = std::fs::read_to_string(&a);
-            if body.is_err() {
-                let name = a
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.notify(&format!("Não anexei {name}: só texto (UTF-8), PNG e JPG"));
-            }
-            if let Ok(body) = body {
-                context.push_str(&format!(
-                    "\n\n<attachment name=\"{}\">\n{}\n</attachment>",
-                    a.display(),
-                    tools::clip(&body, 50_000)
-                ));
-                shown.push_str(&format!(
-                    "\n📎 {}",
-                    a.file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                ));
+            match self.reads.remove(&a) {
+                Some(Read::Doc(t)) => {
+                    context.push_str(&format!(
+                        "\n\n<attachment name=\"{}\">\n{}\n</attachment>",
+                        a.display(),
+                        tools::clip(&t, attach::CLIP)
+                    ));
+                    shown.push_str(&format!("\n📎 {name}"));
+                }
+                // o que a pessoa falou aparece na conversa, para ela conferir
+                Some(Read::Audio(t)) => {
+                    shown.push_str(&format!("\n📎 {name}\n“{t}”"));
+                }
+                _ => self.notify(format!("Não anexei {name}: não consegui ler")),
             }
         }
+        let shown = shown.trim_start().to_string();
         let mode = self.st.mode;
         if let Some(s) = self.st.session_mut(sid) {
             if s.messages.iter().all(|m| m.role != Role::User)
@@ -1521,6 +1523,7 @@ impl App {
                 Bg::Steer(r) => self.steer_result(r),
                 Bg::Coach(ev) => self.coach_event(ev),
                 Bg::Bring(ev) => self.bring_event(ev),
+                Bg::Read(path, ev) => self.read_event(path, ev),
                 Bg::Docs(r) => self.docs_event(r),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
@@ -2642,6 +2645,7 @@ impl App {
                 .frame(false)
                 .margin(Margin::symmetric(10, 8))
                 .desired_width(text_rect.width())
+                .desired_rows(1) // o padrao (4) passa da caixa e mostra a barra
                 .text_color(p.text_strong);
             let mut child = ui.new_child(UiBuilder::new().max_rect(text_rect));
             egui::ScrollArea::vertical()
@@ -2668,7 +2672,9 @@ impl App {
                 })
                 .collect();
             let problem = self.attachment_problem();
-            let (line, col) = if problem.is_empty() {
+            let (line, col) = if let Some(r) = self.reading() {
+                (format!("📎 {r}"), p.primary_ink)
+            } else if problem.is_empty() {
                 (format!("📎 {}", names.join(", ")), p.muted)
             } else {
                 (format!("⚠ {problem}"), p.warn_ink)
@@ -3989,7 +3995,20 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
-        if self.engine.ready && !self.catalog.is_empty() {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|p| p.is_file())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.attachments.extend(dropped);
+            self.focus_composer = true;
+        }
+        self.read_attachments();
+        if self.engine.ready && !self.catalog.is_empty() && self.reading().is_none() {
             if let Some(t) = self.pending_send.take() {
                 let sid = self.new_session(PaneKind::Agent);
                 self.send_prompt(sid, t);

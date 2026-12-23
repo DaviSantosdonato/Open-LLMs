@@ -77,6 +77,7 @@ O que dá para fazer nele:
 
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
+- **Anexar documentos e áudios.** O **+** (ou arrastar para a janela) também aceita PDF, Word, Excel e áudios, inclusive os do WhatsApp: o áudio vira texto na conversa. Na primeira vez que você anexa um áudio, baixa uma IA de 1 GB que ouve.
 - **Responder com base nos seus documentos.** Em Configurações → Documentos, adicione arquivos ou uma pasta. A IA consulta os trechos certos antes de responder e mostra de onde tirou (veja [Documentos](#documentos)).
 - **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
 - **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
@@ -199,6 +200,18 @@ Pela API:
 | `POST /v1/embeddings` | os vetores dos textos, no formato da OpenAI (`"model": "embeddinggemma-300m"`) |
 
 No `/v1/embeddings`, a contagem de tokens em `usage` é estimada.
+
+### Áudio
+
+`POST /v1/audio/transcriptions` escreve o que uma gravação diz, no formato da OpenAI: um formulário com o arquivo em `file` e, se quiser, `language` (ex.: `pt`) e `response_format` (`json` ou `text`).
+
+```bash
+curl http://127.0.0.1:11435/v1/audio/transcriptions -F file=@audio.ogg -F language=pt
+```
+
+`POST /v1/ler` com `{"caminho": "C:/Audios/reuniao.mp3"}` lê um áudio ou documento que já está no PC e responde em linhas de JSON: o andamento e, no fim, `texto`.
+
+Lê MP3, WAV, FLAC e OGG (inclusive o Opus, dos áudios do WhatsApp), até 200 MB e 4 horas. Não lê M4A. Na primeira vez baixa a Qwen3 ASR 0.6B (1 GB). Tudo acontece no seu PC. Nomes próprios e palavras raras são onde ela mais erra.
 
 ## Comandos
 
@@ -365,6 +378,6 @@ Testes: `go test ./...`. O app de janela compila com o [Rust](https://rustup.rs)
 
 ## Licença
 
-Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT).
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT).
 
 Parte do **Open World — your universe, open source**.

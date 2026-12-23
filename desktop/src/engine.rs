@@ -267,6 +267,46 @@ fn patient() -> ureq::Agent {
         .build()
 }
 
+/// Pede ao motor para ler um documento ou um audio deste PC. Devolve o texto e
+/// se era audio; on recebe o andamento.
+pub fn read_file(
+    base: &str,
+    path: &std::path::Path,
+    mut on: impl FnMut(String),
+) -> Result<(String, bool), String> {
+    use std::io::BufRead;
+    // sem limite no total: um audio de uma hora demora
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(900))
+        .build()
+        .post(&format!("{base}/ler"))
+        .send_json(serde_json::json!({"caminho": path.display().to_string()}));
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if let Some(t) = v["texto"].as_str() {
+            return Ok((t.into(), v["tipo"] == "audio"));
+        }
+        if let Some(s) = v["status"].as_str() {
+            let (n, all) = (
+                v["feito"].as_f64().unwrap_or(0.0),
+                v["total"].as_f64().unwrap_or(0.0),
+            );
+            on(if all > 0.0 {
+                format!("{s} {:.0}%", 100.0 * n / all)
+            } else {
+                s.into()
+            });
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
 pub fn get<T: serde::de::DeserializeOwned>(url: &str, q: &[(&str, &str)]) -> Result<T, String> {
     let mut r = patient().get(url);
     for (k, v) in q {

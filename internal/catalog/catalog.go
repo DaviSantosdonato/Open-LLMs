@@ -57,6 +57,9 @@ var Models = []Model{
 // em portugues, acertou o mesmo tanto, com metade do tamanho e bem mais rapida.
 var Embedder = Model{ID: "embeddinggemma-300m", Family: "Gemma", Label: "EmbeddingGemma 300M", Repo: "ggml-org/embeddinggemma-300M-GGUF", File: "embeddinggemma-300M-Q8_0.gguf", SizeGB: 0.33, Strong: "Acha nos seus documentos os trechos que respondem a pergunta."}
 
+// Listener e a IA que escreve o que ouve.
+var Listener = Model{ID: "qwen3-asr-0.6b", Family: "Qwen", Label: "Qwen3 ASR 0.6B", Repo: "ggml-org/Qwen3-ASR-0.6B-GGUF", File: "Qwen3-ASR-0.6B-Q8_0.gguf", Vision: "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", SizeGB: 0.80, VisionGB: 0.21, Strong: "Escreve o que ouve, em 30 linguas."}
+
 func ByID(id string) (Model, bool) {
 	for _, m := range All() {
 		if m.ID == id {
