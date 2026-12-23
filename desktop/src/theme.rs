@@ -200,6 +200,31 @@ pub fn icon_data() -> egui::IconData {
     }
 }
 
+/// A rodinha de espera, em 8 passos por segundo. A do egui redesenha a janela
+/// 60 vezes por segundo e tira processador da IA, que e quem esta trabalhando.
+pub fn spinner(ui: &mut egui::Ui) {
+    let size = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    const DOTS: usize = 8;
+    let step = (ui.input(|i| i.time) * DOTS as f64) as usize % DOTS;
+    let color = ui.visuals().strong_text_color();
+    for d in 0..DOTS {
+        let a = std::f32::consts::TAU * d as f32 / DOTS as f32;
+        let age = (step + DOTS - d) % DOTS; // 0: a bolinha da vez
+        let fade = 1.0 - age as f32 / DOTS as f32;
+        ui.painter().circle_filled(
+            rect.center() + egui::Vec2::angled(a) * size * 0.34,
+            size * 0.075,
+            color.gamma_multiply(0.15 + 0.85 * fade * fade),
+        );
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(125));
+}
+
 /// Barra de andamento: trilho discreto e o preenchimento no degrade da logo,
 /// com as pontas redondas. frac < 0: sem total conhecido (faixa que anda).
 pub fn progress(ui: &mut egui::Ui, p: &Palette, frac: f32, height: f32) {
@@ -210,7 +235,8 @@ pub fn progress(ui: &mut egui::Ui, p: &Palette, frac: f32, height: f32) {
         .rect_filled(rect, r, if p.dark { p.active } else { p.chip });
     let (x0, x1) = if frac < 0.0 {
         let t = (ui.ctx().input(|i| i.time) as f32 * 0.8).fract();
-        ui.ctx().request_repaint();
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
         let a = (t * 1.4 - 0.4).max(0.0);
         (a, (t * 1.4).min(1.0))
     } else {

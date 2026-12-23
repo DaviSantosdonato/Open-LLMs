@@ -481,7 +481,7 @@ impl App {
             if !b.status.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new(&b.status).color(p.muted).size(13.0));
                 });
             }
@@ -529,7 +529,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if b.measuring {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Medindo no cérebro…").color(p.muted).size(13.0));
                 } else if theme::primary_button(ui, p, "Medir no cérebro", !b.model.is_empty()).clicked() {
                     measure = true;

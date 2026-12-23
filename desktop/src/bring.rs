@@ -173,7 +173,7 @@ impl App {
             if !self.bring.busy.is_empty() {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new(&self.bring.busy).color(p.muted).size(13.0));
                 });
             }

@@ -1261,6 +1261,10 @@ impl App {
                 .unwrap_or(false);
             if self.docs_on() && asked && extra.is_none() {
                 ol.insert("documentos".into(), serde_json::json!(["*"]));
+                // com a resposta nos trechos, pensar muito so demora
+                if self.st.think == Think::Short {
+                    ol.insert("pensar".into(), 128.into());
+                }
             }
             extra_body = Some(serde_json::json!({ "open_llms": ol }));
         }
@@ -3576,14 +3580,14 @@ impl App {
                                 });
                             } else if m.content.is_empty() && m.thinking.is_empty() {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::theme::spinner(ui);
                                     ui.label(
                                         egui::RichText::new("Pensando…").color(p.muted).size(13.0),
                                     );
                                 });
                             } else {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::theme::spinner(ui);
                                     ui.label(
                                         egui::RichText::new("Escrevendo…")
                                             .color(p.muted)
@@ -3802,7 +3806,7 @@ impl App {
                                 }
                                 CmdStatus::Running => {
                                     ui.horizontal(|ui| {
-                                        ui.spinner();
+                                        crate::theme::spinner(ui);
                                         ui.label(
                                             egui::RichText::new("Rodando…")
                                                 .color(p.muted)
@@ -3914,7 +3918,6 @@ impl App {
             return;
         };
         self.frames += 1;
-        ctx.request_repaint();
         let now = ctx.input(|i| i.time);
         let busy = self.pending_send.is_some()
             || self.pending_run.is_some()
@@ -3934,6 +3937,13 @@ impl App {
         let waiting = (self.catalog.is_empty() && self.engine.error.is_empty() && now < 20.0)
             || (connecting && now < 90.0)
             || (busy && now < 600.0);
+        // esperando a IA, desenha pouco: a janela sem placa de video usa o
+        // mesmo processador que ela
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            ctx.request_repaint();
+        }
         if self.frames >= 120 && !waiting && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));

@@ -166,7 +166,7 @@ impl App {
                 if r.total > 0 {
                     theme::progress(ui, p, r.feito as f32 / r.total as f32, 6.0);
                 } else {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                 }
             }
             if !self.docs.error.is_empty() {

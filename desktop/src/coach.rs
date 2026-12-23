@@ -701,7 +701,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if c.logging_in {
-                        ui.spinner();
+                        crate::theme::spinner(ui);
                         ui.label(RichText::new("Esperando você entrar no navegador…").color(p.muted).size(13.0));
                     } else if theme::primary_button(ui, p, "Entrar com a OpenRouter", true).clicked() {
                         login = true;
@@ -737,7 +737,7 @@ impl App {
                             });
                         }
                         _ => {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(RichText::new("Buscando as IAs abertas…").color(p.muted).size(13.0));
                         }
                     });
@@ -781,7 +781,7 @@ impl App {
                     if theme::ghost_button(ui, p, "Parar", true).clicked() {
                         stop = true;
                     }
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("A treinadora está trabalhando. Pode levar de minutos a horas, e o processador fica no máximo nesse tempo; o app pode ficar aberto em outra página.").color(p.muted).size(13.0));
                 } else if theme::primary_button(ui, p, "Começar o treino", !c.goal.trim().is_empty() && !c.student.is_empty() && !c.model.is_empty()).clicked() {
                     start = true;

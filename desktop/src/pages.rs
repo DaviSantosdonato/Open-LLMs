@@ -1219,7 +1219,7 @@ impl App {
                     }
                     Some(McpState::Connecting) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(
                                 RichText::new("Ligando… (na primeira vez pode baixar o programa)")
                                     .color(p.muted)
@@ -1243,7 +1243,7 @@ impl App {
                     }
                     Some(McpState::LoggingIn) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(
                                 RichText::new("Termine o login no navegador que abriu (até 5 minutos)…")
                                     .color(p.muted)
@@ -1535,7 +1535,7 @@ impl App {
                         .hint_text("https://github.com/pessoa/plugin"),
                 );
                 if self.plugin_busy {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Baixando…").color(p.muted));
                 } else if theme::primary_button(
                     ui,
@@ -1727,7 +1727,7 @@ impl App {
                     ui.label(RichText::new(format!("A versão {v} já foi baixada e vale quando o app abrir de novo.")).color(p.ok_ink).size(13.0));
                 }
                 UpdState::Checking => {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Procurando e baixando…").color(p.muted).size(13.0));
                 }
                 st => {

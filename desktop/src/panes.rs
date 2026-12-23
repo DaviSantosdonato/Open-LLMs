@@ -64,7 +64,7 @@ impl App {
                             }
                             if t.running {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::theme::spinner(ui);
                                     ui.label(
                                         egui::RichText::new("rodando…")
                                             .font(mono(12.5))
@@ -501,7 +501,7 @@ impl App {
                                     );
                                     if !c.markdown {
                                         if running.contains(&c.id) {
-                                            ui.spinner();
+                                            crate::theme::spinner(ui);
                                         } else if icon_button(
                                             ui,
                                             ic::PLAY,
@@ -696,7 +696,7 @@ impl App {
             ui.add_space(6.0);
             if b.loading {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label("Carregando…");
                 });
             }
