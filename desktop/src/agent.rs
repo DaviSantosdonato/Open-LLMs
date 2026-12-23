@@ -238,6 +238,12 @@ pub fn unfinished(mode: AgentMode, messages: &[Message]) -> Option<Message> {
         "abrir",
         "corrigir",
         "fazer isso",
+        "tentar",
+        "adicionar",
+        "acrescentar",
+        "alterar",
+        "mudar ",
+        "reescrever",
     ];
     let promised = ["vou ", "vamos "].iter().any(|v| {
         end.match_indices(v).any(|(i, _)| {
@@ -350,7 +356,7 @@ mod tests {
         assert!(unfinished(AgentMode::Ask, &msgs).is_none());
         let n = unfinished(AgentMode::Code, &msgs).unwrap();
         msgs.push(n);
-        msgs.push(Message::new(Role::Assistant, "Agora vou rodar."));
+        msgs.push(Message::new(Role::Assistant, "Vou tentar novamente."));
         assert!(unfinished(AgentMode::Code, &msgs).is_none());
         let m = [
             Message::new(Role::User, "x"),

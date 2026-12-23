@@ -20,6 +20,9 @@ base64 = "0.22"
 dirs = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 getrandom = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

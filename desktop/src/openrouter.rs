@@ -14,7 +14,7 @@ pub fn api() -> String {
 }
 
 fn agent(secs: u64) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::net::web()
         .timeout_connect(std::time::Duration::from_secs(10))
         .timeout_read(std::time::Duration::from_secs(secs))
         .build()

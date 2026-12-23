@@ -17,6 +17,7 @@ mod md;
 #[cfg(test)]
 mod medir;
 mod model;
+mod net;
 mod openrouter;
 mod pages;
 mod panes;

@@ -251,7 +251,7 @@ fn denied(code: u16, headers: &[(String, String)]) -> String {
 
 /// Abre a conexao de eventos do formato antigo e espera o endereco dos pedidos.
 fn connect_sse(url: &str, headers: Vec<(String, String)>) -> Result<Transport, String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::net::web()
         .timeout_connect(Duration::from_secs(15))
         .build();
     let mut req = agent.get(url).set("Accept", "text/event-stream");
@@ -417,7 +417,7 @@ impl Client {
                 url: cfg.command.trim().to_string(),
                 headers: env_pairs(&cfg.env),
                 session: Mutex::new(None),
-                agent: ureq::AgentBuilder::new()
+                agent: crate::net::web()
                     .timeout_connect(Duration::from_secs(15))
                     .timeout(Duration::from_secs(300))
                     .build(),

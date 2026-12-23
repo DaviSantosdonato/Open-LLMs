@@ -538,7 +538,7 @@ pub fn listing(dir: &Path) -> String {
 
 /// Downloads a page and turns it into readable text: (title, text).
 pub fn read_page(url: &str) -> Result<(String, String), String> {
-    let resp = ureq::AgentBuilder::new()
+    let resp = crate::net::web()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .get(url)
@@ -759,7 +759,7 @@ pub fn parse_search(html: &str) -> Vec<(String, String, String)> {
 pub fn web_search(query: &str) -> String {
     let q = query.trim().lines().next().unwrap_or("").trim();
     let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(q));
-    let html = match ureq::AgentBuilder::new()
+    let html = match crate::net::web()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .get(&url)
@@ -784,6 +784,21 @@ pub fn web_search(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pesquisa e abre uma pagina de verdade: OPEN_LLMS_BUSCA="o que procurar"
+    #[test]
+    #[ignore]
+    fn busca_de_verdade() {
+        if let Ok(q) = std::env::var("OPEN_LLMS_BUSCA") {
+            eprintln!("{}", web_search(&q));
+        }
+        if let Ok(u) = std::env::var("OPEN_LLMS_PAGINA") {
+            match read_page(&u) {
+                Ok((t, x)) => eprintln!("{t}\n{}", clip(&x, 600)),
+                Err(e) => eprintln!("erro: {e}"),
+            }
+        }
+    }
 
     #[test]
     fn nao_reescreve_um_arquivo_que_a_ia_nao_leu() {
