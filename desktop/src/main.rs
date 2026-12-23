@@ -24,6 +24,7 @@ mod skills;
 mod theme;
 mod tools;
 mod update;
+mod voice;
 
 use eframe::egui;
 use std::path::PathBuf;

@@ -60,6 +60,10 @@ var Embedder = Model{ID: "embeddinggemma-300m", Family: "Gemma", Label: "Embeddi
 // Listener e a IA que escreve o que ouve.
 var Listener = Model{ID: "qwen3-asr-0.6b", Family: "Qwen", Label: "Qwen3 ASR 0.6B", Repo: "ggml-org/Qwen3-ASR-0.6B-GGUF", File: "Qwen3-ASR-0.6B-Q8_0.gguf", Vision: "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", SizeGB: 0.80, VisionGB: 0.21, Strong: "Escreve o que ouve, em 30 linguas."}
 
+// Speaker e a IA que le em voz alta. Fala 4 vezes mais rapido que o tempo real
+// so com o processador; a Qwen3 TTS, bem maior, ficou na metade do tempo real.
+var Speaker = Model{ID: "pocket-tts-pt", Family: "Kyutai", Label: "Pocket TTS em português", Repo: "EryriLabs/pocket-tts-GGUF", File: "portuguese/pocket-tts-portuguese.gguf", Vision: "portuguese/mmproj-pocket-tts-portuguese.gguf", SizeGB: 0.16, VisionGB: 0.06, Strong: "Le textos em voz alta, em portugues."}
+
 func ByID(id string) (Model, bool) {
 	for _, m := range All() {
 		if m.ID == id {

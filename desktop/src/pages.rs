@@ -573,6 +573,12 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                ui.label("Voz que lê as respostas");
+                theme::radio(ui, p, &mut self.st.voice_low, false, "Feminina", "");
+                theme::radio(ui, p, &mut self.st.voice_low, true, "Masculina", "");
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
                 ui.label("Tamanho do texto");
                 // botoes, porque um controle de arrastar foge do mouse quando a
                 // janela inteira muda de tamanho
@@ -775,6 +781,18 @@ impl App {
                 "A leitura dos PDFs",
                 "BSD, Apache 2.0 e MIT",
                 "https://github.com/klippa-app/go-pdfium",
+            ),
+            part(
+                "go-mp3, flac, oggvorbis e Pion Opus",
+                "A leitura dos áudios",
+                "Apache 2.0, domínio público e MIT",
+                "https://github.com/pion/opus",
+            ),
+            part(
+                "Pocket TTS, da Kyutai",
+                "A voz que lê as respostas",
+                "CC BY 4.0",
+                "https://huggingface.co/kyutai/pocket-tts",
             ),
             part(
                 "rfd",

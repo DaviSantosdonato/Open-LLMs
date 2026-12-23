@@ -267,6 +267,68 @@ fn patient() -> ureq::Agent {
         .build()
 }
 
+pub enum Spoken {
+    Step(String),
+    Wav(Vec<u8>),
+}
+
+fn step(v: &serde_json::Value) -> Option<String> {
+    let s = v["status"].as_str()?;
+    let (n, all) = (
+        v["feito"].as_f64().unwrap_or(0.0),
+        v["total"].as_f64().unwrap_or(0.0),
+    );
+    Some(if all > 0.0 {
+        format!("{s} {:.0}%", 100.0 * n / all)
+    } else {
+        s.into()
+    })
+}
+
+/// Pede ao motor para ler um texto em voz alta. on recebe o andamento e cada
+/// frase, em WAV; se devolver false, para.
+pub fn speak(
+    base: &str,
+    text: &str,
+    voice: &str,
+    mut on: impl FnMut(Spoken) -> bool,
+) -> Result<(), String> {
+    use base64::Engine as _;
+    use std::io::BufRead;
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(300))
+        .build()
+        .post(&format!("{base}/falar"))
+        .send_json(serde_json::json!({"input": text, "voice": voice}));
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if v["fim"] == true {
+            return Ok(());
+        }
+        let ev = if let Some(w) = v["wav"].as_str() {
+            Spoken::Wav(
+                base64::engine::general_purpose::STANDARD
+                    .decode(w)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else if let Some(s) = step(&v) {
+            Spoken::Step(s)
+        } else {
+            continue;
+        };
+        if !on(ev) {
+            return Ok(());
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
 /// Pede ao motor para ler um documento ou um audio deste PC. Devolve o texto e
 /// se era audio; on recebe o andamento.
 pub fn read_file(
@@ -292,16 +354,8 @@ pub fn read_file(
         if let Some(t) = v["texto"].as_str() {
             return Ok((t.into(), v["tipo"] == "audio"));
         }
-        if let Some(s) = v["status"].as_str() {
-            let (n, all) = (
-                v["feito"].as_f64().unwrap_or(0.0),
-                v["total"].as_f64().unwrap_or(0.0),
-            );
-            on(if all > 0.0 {
-                format!("{s} {:.0}%", 100.0 * n / all)
-            } else {
-                s.into()
-            });
+        if let Some(s) = step(&v) {
+            on(s);
         }
     }
     Err("o motor parou no meio".into())

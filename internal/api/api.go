@@ -56,6 +56,7 @@ type Server struct {
 
 	Embed EmbedFunc // calcula os vetores dos textos (trocado nos testes)
 	Hear  HearFunc  // escreve o que uma gravacao diz (trocado nos testes)
+	Say   SayFunc   // fala um pedaco de texto (trocado nos testes)
 	help  helpers
 	lib   library
 }
@@ -71,6 +72,7 @@ func New(r runner.Runner, info sys.Info, version string) *Server {
 	s := &Server{R: r, Info: info, Version: version, Open: OpenBackend}
 	s.Embed = s.embed
 	s.Hear = s.hear
+	s.Say = s.say
 	return s
 }
 
@@ -131,6 +133,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.transcribe)
 	mux.HandleFunc("POST /v1/ler", s.readFile)
+	mux.HandleFunc("POST /v1/falar", s.speakLines)
+	mux.HandleFunc("POST /v1/audio/speech", s.speech)
 	mux.HandleFunc("GET /v1/documentos", s.listDocs)
 	mux.HandleFunc("POST /v1/documentos", s.addDocs)
 	mux.HandleFunc("DELETE /v1/documentos/{id}", s.dropDoc)

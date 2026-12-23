@@ -457,6 +457,8 @@ pub mod ic {
     pub const RESTORE: char = '\u{E923}';
     pub const CLOSE: char = '\u{E8BB}';
     pub const COPY: char = '\u{E8C8}';
+    pub const SPEAKER: char = '\u{E767}';
+    pub const STOP: char = '\u{E71A}';
     pub const CHECK: char = '\u{E73E}';
     pub const CANCEL: char = '\u{E711}';
     pub const PLAY: char = '\u{E768}';
@@ -504,6 +506,8 @@ pub mod ic {
     pub const RESTORE: char = '\u{E1CE}';
     pub const CLOSE: char = '\u{E4F6}';
     pub const COPY: char = '\u{E1CA}';
+    pub const SPEAKER: char = '\u{E44A}';
+    pub const STOP: char = '\u{E46C}';
     pub const CHECK: char = '\u{E182}';
     pub const CANCEL: char = '\u{E4F6}';
     pub const PLAY: char = '\u{E3D0}';

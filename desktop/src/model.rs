@@ -335,6 +335,8 @@ pub struct State {
     pub think: Think,
     /// Consultar a biblioteca de documentos nas conversas.
     pub use_docs: bool,
+    /// Ler em voz alta com a voz masculina.
+    pub voice_low: bool,
 }
 
 fn one() -> f32 {
@@ -398,6 +400,7 @@ impl Default for State {
             memory_auto: true,
             think: Think::default(),
             use_docs: true,
+            voice_low: false,
         }
     }
 }

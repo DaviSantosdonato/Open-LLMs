@@ -58,6 +58,8 @@ pub enum Bg {
         url: String,
         result: Result<(String, String), String>,
     },
+    /// Ler em voz alta; o numero diz de qual leitura e.
+    Voice(u64, crate::voice::VoiceEv),
     Engine(EngineEvent),
     Catalog(Result<(Vec<CatModel>, engine::Status), String>),
     Mcp {
@@ -172,6 +174,7 @@ enum Act {
     RunAll(usize),
     Copy(String),
     Save(String),
+    Speak(usize, String),
     Retry,
 }
 
@@ -434,6 +437,8 @@ pub struct App {
     pub drafts: HashMap<u64, String>,
     pub attachments: Vec<PathBuf>,
     pub reads: HashMap<PathBuf, crate::attach::Read>,
+    pub speaking: Option<crate::voice::Speaking>,
+    pub voice_id: u64,
     /// Miniaturas das imagens da conversa (None: o arquivo sumiu).
     thumbs: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
     pub tx: Sender<Bg>,
@@ -545,6 +550,8 @@ impl App {
             drafts: HashMap::new(),
             // --anexar: arquivo que vai junto com o --enviar (testes)
             reads: HashMap::new(),
+            speaking: None,
+            voice_id: 0,
             attachments: arg("--anexar").map(PathBuf::from).into_iter().collect(),
             thumbs: Default::default(),
             tx,
@@ -1524,6 +1531,7 @@ impl App {
                 Bg::Coach(ev) => self.coach_event(ev),
                 Bg::Bring(ev) => self.bring_event(ev),
                 Bg::Read(path, ev) => self.read_event(path, ev),
+                Bg::Voice(id, ev) => self.voice_event(id, ev),
                 Bg::Docs(r) => self.docs_event(r),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
@@ -3386,6 +3394,7 @@ impl App {
                     self.ctx.copy_text(t);
                     self.notify("Copiado");
                 }
+                Act::Speak(mi, t) => self.toggle_voice(sid, mi, t),
                 Act::Save(t) => {
                     let title = self
                         .st
@@ -3470,6 +3479,11 @@ impl App {
             return acts;
         };
         let streaming = self.streams.contains_key(&sid);
+        let speaking = self
+            .speaking
+            .as_ref()
+            .filter(|s| s.sid == sid)
+            .map(|s| (s.msg, s.wait.clone()));
         let n = s.messages.len();
         for (mi, m) in s.messages.iter().enumerate() {
             match m.role {
@@ -3636,6 +3650,27 @@ impl App {
                                     .clicked()
                                 {
                                     acts.push(Act::Save(m.content.clone()));
+                                }
+                                if !m.content.trim().is_empty() {
+                                    let now = speaking.as_ref().filter(|s| s.0 == mi);
+                                    let (icon, tip) = if now.is_some() {
+                                        (ic::STOP, "Parar de ler")
+                                    } else {
+                                        (ic::SPEAKER, "Ler em voz alta")
+                                    };
+                                    if icon_button(ui, icon, 24.0, 11.0, p.muted, p.hover)
+                                        .on_hover_text(tip)
+                                        .clicked()
+                                    {
+                                        acts.push(Act::Speak(mi, m.content.clone()));
+                                    }
+                                    if let Some((_, Some(wait))) = now {
+                                        ui.label(
+                                            egui::RichText::new(format!("{wait}…"))
+                                                .color(p.text3)
+                                                .size(12.0),
+                                        );
+                                    }
                                 }
                                 if !m.stats.is_empty() {
                                     ui.add_space(6.0);
@@ -4144,6 +4179,7 @@ impl eframe::App for App {
         if self.shot.is_none() {
             self.st.save();
         }
+        self.speaking = None;
         // desliga os servidores MCP que o app abriu
         let all: Vec<Arc<mcp::Client>> = self
             .mcp

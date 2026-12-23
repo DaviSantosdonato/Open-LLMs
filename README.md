@@ -78,6 +78,7 @@ O que dá para fazer nele:
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
 - **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
 - **Anexar documentos e áudios.** O **+** (ou arrastar para a janela) também aceita PDF, Word, Excel e áudios, inclusive os do WhatsApp: o áudio vira texto na conversa. Na primeira vez que você anexa um áudio, baixa uma IA de 1 GB que ouve.
+- **Ouvir as respostas.** O botão de alto-falante, embaixo de cada resposta, lê o texto em voz alta em português. Pula códigos e lê valores, datas e horas por extenso. A voz (feminina ou masculina) se escolhe em Configurações → Aparência. Na primeira vez baixa uma IA de 220 MB.
 - **Responder com base nos seus documentos.** Em Configurações → Documentos, adicione arquivos ou uma pasta. A IA consulta os trechos certos antes de responder e mostra de onde tirou (veja [Documentos](#documentos)).
 - **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
 - **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
@@ -212,6 +213,14 @@ curl http://127.0.0.1:11435/v1/audio/transcriptions -F file=@audio.ogg -F langua
 `POST /v1/ler` com `{"caminho": "C:/Audios/reuniao.mp3"}` lê um áudio ou documento que já está no PC e responde em linhas de JSON: o andamento e, no fim, `texto`.
 
 Lê MP3, WAV, FLAC e OGG (inclusive o Opus, dos áudios do WhatsApp), até 200 MB e 4 horas. Não lê M4A. Na primeira vez baixa a Qwen3 ASR 0.6B (1 GB). Tudo acontece no seu PC. Nomes próprios e palavras raras são onde ela mais erra.
+
+`POST /v1/audio/speech` faz o contrário: lê um texto em voz alta, em português, também no formato da OpenAI.
+
+```bash
+curl http://127.0.0.1:11435/v1/audio/speech -H "Content-Type: application/json" -d '{"input": "A reunião começa às 9h.", "voice": "feminina"}' -o fala.wav
+```
+
+`voice` é `feminina` ou `masculina`, `response_format` é `wav` (padrão) ou `pcm`, e o texto vai até 20 mil letras. Não faz MP3 nem muda a velocidade. Na primeira vez baixa a Pocket TTS (220 MB). Usa só o processador.
 
 ## Comandos
 
@@ -378,6 +387,6 @@ Testes: `go test ./...`. O app de janela compila com o [Rust](https://rustup.rs)
 
 ## Licença
 
-Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT).
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT). A voz é a [Pocket TTS](https://huggingface.co/kyutai/pocket-tts), da Kyutai (CC BY 4.0), convertida para GGUF pela [EryriLabs](https://huggingface.co/EryriLabs/pocket-tts-GGUF), com vozes doadas ao [Unmute Voice Donation Project](https://unmute.sh/voice-donation) (CC0).
 
 Parte do **Open World — your universe, open source**.
