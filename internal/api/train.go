@@ -71,6 +71,9 @@ type LoraInfo struct {
 	Data     time.Time `json:"data"`
 }
 
+// learned e o erro medio de uma rodada em que nao ha mais o que aprender.
+const learned = 0.1
+
 var nameRe = regexp.MustCompile(`[^a-z0-9_-]+`)
 
 // LoraName limpa um nome para virar arquivo.
@@ -228,6 +231,48 @@ func (s *Server) startTrain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, j)
 }
 
+// general sao perguntas comuns, de assuntos variados. A propria IA responde
+// antes do treino, e as respostas entram junto com os exemplos: sem isso ela
+// aprende o novo e esquece o que sabia.
+var general = []string{
+	"Qual a capital da Argentina?", "Quanto é 7 vezes 6?", "Quem foi Santos Dumont?",
+	"O que é a fotossíntese?", "Em que continente fica o Egito?", "Quem escreveu Dom Casmurro?",
+	"Qual é o maior planeta do Sistema Solar?", "O que faz o coração?", "Que horas são quando é meio-dia?",
+	"Quem é o autor de Romeu e Julieta?", "O que se vende numa padaria?", "Qual a língua falada no México?",
+	"Em que ano o homem pisou na Lua?", "Para que serve um termômetro?", "Qual a cor do céu num dia limpo?",
+	"What is the capital of Italy?",
+}
+
+// known pergunta a IA, ainda sem o treino, as n primeiras de general.
+func (s *Server) known(ctx context.Context, be backend.Backend, n int) []pair {
+	if t, ok := be.(backend.Tuner); ok {
+		zero, cold := 0, 0.0
+		t.SetParams(backend.Params{MaxTokens: 60, Think: &zero, Temp: &cold})
+		defer t.SetParams(backend.Params{})
+	}
+	defer be.Reset()
+	var out []pair
+	for _, q := range general[:n] {
+		if ctx.Err() != nil {
+			break
+		}
+		be.Reset()
+		q += " Responda em uma frase curta."
+		var a strings.Builder
+		_, err := be.Send(ctx, []backend.Msg{{Role: "user", Content: q}}, func(t string, thinking bool) {
+			if !thinking {
+				a.WriteString(t)
+			}
+		})
+		// resposta cortada no meio ensinaria a parar no meio
+		t := strings.TrimSpace(a.String())
+		if err == nil && t != "" && strings.ContainsAny(t[len(t)-1:], ".!?") {
+			out = append(out, pair{Pergunta: q, Resposta: t})
+		}
+	}
+	return out
+}
+
 func clampInt(v, def, lo, hi int) int {
 	if v == 0 {
 		return def
@@ -295,6 +340,8 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		failJob(err)
 		return
 	}
+	set(func() { s.status = "Anotando o que a IA já sabe" })
+	kept := s.known(ctx, be, min(max(len(ex), 4), len(general)))
 	set(func() { j.tr = tr; s.status = "Treinando " + j.Nome })
 	build := func(ps []pair) ([]*model.Example, int) {
 		var out []*model.Example
@@ -310,6 +357,11 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		return out, cut
 	}
 	train, cut := build(ex)
+	taught := len(train)
+	if taught > 0 {
+		more, _ := build(kept)
+		train = append(train, more...)
+	}
 	test, _ := build(req.Prova)
 	s.gen.Unlock()
 	if len(train) == 0 {
@@ -317,10 +369,9 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		return
 	}
 	steps := req.Rodadas * ((len(train) + req.Lote - 1) / req.Lote)
-	set(func() { j.Exemplos, j.Cortados, j.Total = len(train), cut, steps })
+	set(func() { j.Exemplos, j.Cortados, j.Total = taught, cut, steps })
 
 	// as camadas de baixo nao mudam: roda uma vez so por exemplo
-	t0 := time.Now()
 	for i, e := range append(append([]*model.Example(nil), train...), test...) {
 		if ctx.Err() != nil {
 			failJob(ctx.Err())
@@ -335,7 +386,6 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		}
 		set(func() { s.status = fmt.Sprintf("Preparando os exemplos (%d de %d)", i+1, len(train)+len(test)) })
 	}
-	_ = t0
 	exam := func() float32 {
 		if len(test) == 0 {
 			return 0
@@ -365,7 +415,7 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 			return err
 		}
 		s.mu.Lock()
-		info := LoraInfo{Nome: j.Nome, Modelo: mo.ID, Exemplos: len(train), Rodadas: j.Rodada, Prova: j.Prova, Data: time.Now()}
+		info := LoraInfo{Nome: j.Nome, Modelo: mo.ID, Exemplos: taught, Rodadas: j.Rodada, Prova: j.Prova, Data: time.Now()}
 		if n := len(j.Perdas); n > 0 {
 			info.Perda = j.Perdas[n-1]
 		}
@@ -378,7 +428,7 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		return os.WriteFile(strings.TrimSuffix(path, ".lora")+".json", b, 0o644)
 	}
 	for ep := 0; ep < req.Rodadas; ep++ {
-		order := rng.Perm(len(train))
+		order, sum := rng.Perm(len(train)), 0.0
 		for b0 := 0; b0 < len(order); b0 += req.Lote {
 			if ctx.Err() != nil {
 				save()
@@ -397,6 +447,7 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 				return
 			}
 			done++
+			sum += float64(loss) * float64(len(batch))
 			left := int(time.Since(tStart).Seconds() / float64(done) * float64(steps-done))
 			set(func() {
 				j.Passo, j.Rodada, j.Restante = done, ep+1, left
@@ -411,6 +462,11 @@ func (s *Server) runTrain(ctx context.Context, j *TrainState, mo catalog.Model, 
 		if err := save(); err != nil {
 			failJob(err)
 			return
+		}
+		// ja sabe os exemplos de cor: seguir so faz ela esquecer o resto (num
+		// teste, passou a dizer que a capital do Brasil e Paris)
+		if sum/float64(len(train)) < learned {
+			break
 		}
 	}
 	set(func() {
