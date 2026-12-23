@@ -9,10 +9,11 @@
 
 <p align="center"><img src="docs/img/1-inicio.png" width="820" alt="Tela inicial do Open-LLMs"></p>
 
-O Open-LLMs baixa modelos de IA e roda no seu computador. Quatro pontos fazem a diferença:
+O Open-LLMs baixa modelos de IA e roda no seu computador. Cinco pontos fazem a diferença:
 
 - **Feito para CPU.** Ele vê quanta RAM o seu PC tem e mostra, para cada IA, se ela cabe ou não.
-- **Motor próprio.** Escrito do zero em Go e assembly, sem copiar o llama.cpp. Roda 14 das 15 IAs da lista: todos os Gemma 4 (12B, E4B e E2B), Qwen3, Llama, Phi-4 e os Nemotron da NVIDIA (incluindo a arquitetura híbrida Mamba + atenção do Nemotron 3 Nano). Só o Gemma 4 12B Q3 ainda usa o [llama.cpp](https://github.com/ggml-org/llama.cpp), até o nosso motor ler a compressão Q3_K.
+- **Motor próprio.** Escrito do zero em Go e assembly, sem copiar o llama.cpp. Roda 14 das 16 IAs da lista: todos os Gemma 4 (12B, E4B e E2B), Qwen3, Llama, Phi-4 e os Nemotron da NVIDIA (incluindo a arquitetura híbrida Mamba + atenção do Nemotron 3 Nano). O Gemma 4 12B Q3 usa o [llama.cpp](https://github.com/ggml-org/llama.cpp), até o nosso motor ler a compressão Q3_K, e o Qwen3-VL 2B também, porque o nosso motor só lê texto.
+- **IAs que veem imagens.** Mande uma foto ou um print e pergunte sobre ele, no app de janela ou pela API (veja [Imagens](#imagens)).
 - **Conversor próprio.** Pega um modelo original do Hugging Face e converte para o Open-LLMs, sem ferramenta de fora. Assim dá para usar IAs que não estão na lista.
 - **Sempre atualizado.** Você instala uma vez. Cada mudança no código vira uma versão nova, e o app se atualiza sozinho ao abrir.
 
@@ -75,6 +76,7 @@ Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em
 O que dá para fazer nele:
 
 - **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser.
+- **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
 - **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
 - **Acesso à internet.** O agente pesquisa na web e abre páginas para ler; a página aberta também aparece no painel Navegador da sessão.
 - **Painéis em cada sessão:** Terminal, Caderno (Python, guardando as variáveis entre células), Navegador e Arquivos (ler, editar e citar no chat com `@arquivo`).
@@ -139,6 +141,37 @@ open-llms api --porta 9000
 
 `GET /v1/models` lista o catálogo (com o que já está baixado e o que cabe no PC), `GET /v1/status` mostra o estado do motor e `POST /v1/chat/completions` conversa, com ou sem `stream`. O `max_tokens` limita o tamanho da resposta: ela para nesse número de tokens e vem com `finish_reason` igual a `length`. A IA pedida é baixada e carregada sozinha. A API só atende pedidos deste PC.
 
+### Imagens
+
+Quatro IAs da lista veem imagens. As quatro acertaram os testes, feitos no Linux, só com a CPU, com poucas imagens simples de resposta conhecida: formas, cores, contagem e texto escrito. Com fotos de verdade ainda não medimos.
+
+| IA | Baixa a mais na primeira imagem | Testada com imagem |
+| --- | --- | --- |
+| Qwen3-VL 2B (`qwen3-vl-2b`) | 0,45 GB | sim |
+| Gemma 4 E2B (`gemma4-e2b`) | 0,99 GB | sim |
+| Gemma 4 E4B (`gemma4-e4b`) | 0,99 GB | sim |
+| Gemma 4 12B (`gemma4-12b`) | 0,18 GB | sim |
+
+- Quem já tem um Gemma 4 não baixa a IA de novo: só o arquivo da visão, e só quando mandar a primeira imagem.
+- Com imagem na conversa, a resposta sai pelo llama.cpp, porque o motor próprio só lê texto. Na primeira imagem a IA é carregada de novo, e isso leva alguns segundos.
+- Na CPU, ler uma imagem leva de alguns segundos a mais de um minuto, conforme a IA e o PC. Imagens com mais de 1 milhão de pontos são reduzidas antes, então letra muito miúda pode se perder.
+- As IAs erram, principalmente as pequenas: confira o que for importante.
+- A interface do terminal ainda não manda imagens.
+
+Pela API, a imagem vai dentro do pedido, em base64, no formato da OpenAI:
+
+```json
+{
+  "model": "qwen3-vl-2b",
+  "messages": [{"role": "user", "content": [
+    {"type": "text", "text": "O que tem nesta imagem?"},
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+  ]}]
+}
+```
+
+São aceitos PNG e JPG, até 20 MB e 50 milhões de pontos cada, 8 por mensagem e 128 MB por pedido. O que a IA não pode receber dá erro 400 explicando o motivo: IA que só lê texto, endereço da internet no lugar da imagem, outro formato, áudio. O `GET /v1/models` diz em `open_llms.visao` quais IAs veem imagens.
+
 ## Comandos
 
 | Comando | O que faz |
@@ -163,7 +196,7 @@ Tudo fica em `~/.open-llms`. Para usar outra pasta, defina a variável `OPEN_LLM
 | Família | Modelos | De onde baixa |
 | --- | --- | --- |
 | Gemma 4 (Google) | 12B, 12B Q3, E4B, E2B | arquivos oficiais do [Google](https://huggingface.co/google) |
-| Qwen3 (Alibaba) | 8B, 4B, 1.7B, 0.6B | arquivos oficiais da [Alibaba](https://huggingface.co/Qwen) |
+| Qwen3 (Alibaba) | 8B, 4B, 1.7B, 0.6B, VL 2B (vê imagens) | arquivos oficiais da [Alibaba](https://huggingface.co/Qwen) |
 | Llama (Meta) | 3.1 8B, 3.2 3B, 3.2 1B | arquivos GGUF do [bartowski](https://huggingface.co/bartowski) |
 | Phi-4 (Microsoft) | mini, mini Q6 | arquivos GGUF da [Unsloth](https://huggingface.co/unsloth) |
 | Nemotron (NVIDIA) | 3.5 Bolt E4B, 3 Nano 4B | arquivos oficiais da [NVIDIA](https://huggingface.co/nvidia) |
