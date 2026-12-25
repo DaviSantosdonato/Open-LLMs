@@ -1,19 +1,19 @@
-//! O app se atualiza sozinho: confere a ultima versao publicada no GitHub
-//! (sai uma a cada commit na main), baixa o app deste sistema, confere o
+//! O app se atualiza sozinho: confere a ultima versao publicada no GitLab,
+//! baixa o app deste sistema, confere o
 //! SHA256 e troca o arquivo. A versao nova vale quando o app abre de novo.
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const REPO: &str = "OpenWorld-lab/Open-LLMs";
+const REPO: &str = "openworld-lab-group/Open-LLMs";
 
-/// O endereco do GitHub (OPEN_LLMS_UPDATE_BASE troca nos testes).
+/// O endereco do GitLab (OPEN_LLMS_UPDATE_BASE troca nos testes).
 fn base() -> String {
     std::env::var("OPEN_LLMS_UPDATE_BASE")
         .ok()
         .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "https://github.com".into())
+        .unwrap_or_else(|| "https://gitlab.com".into())
         .trim_end_matches('/')
         .to_string()
 }
@@ -77,24 +77,27 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-/// A tag da ultima versao, lendo o redirecionamento de /releases/latest.
+/// A tag da ultima versao, lendo o redirecionamento de /releases/permalink/latest.
 pub fn latest() -> Result<String, String> {
     let a = crate::net::web()
         .timeout(Duration::from_secs(15))
         .redirects(0)
         .user_agent("open-llms-app")
         .build();
-    let url = format!("{}/{REPO}/releases/latest", base());
+    let url = format!("{}/{REPO}/-/releases/permalink/latest", base());
     let r = match a.head(&url).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("sem conexão com o GitHub: {e}")),
+        Err(e) => return Err(format!("sem conexão com o GitLab: {e}")),
     };
     let loc = r.header("Location").unwrap_or("");
-    match loc.rfind("/tag/") {
-        Some(i) => Ok(loc[i + 5..].to_string()),
-        None => Err(format!("resposta inesperada do GitHub ({})", r.status())),
-    }
+    tag_from(loc).ok_or_else(|| format!("resposta inesperada do GitLab ({})", r.status()))
+}
+
+/// A tag no fim de ".../-/releases/v1.2.3"; None se for outra pagina.
+fn tag_from(location: &str) -> Option<String> {
+    let (_, tag) = location.rsplit_once("/-/releases/")?;
+    parse(tag).map(|_| tag.to_string())
 }
 
 fn exe() -> Result<PathBuf, String> {
@@ -126,7 +129,7 @@ pub fn check_and_install() -> Result<Option<String>, String> {
     if !newer(&tag, cur) {
         return Ok(None);
     }
-    let dl = format!("{}/{REPO}/releases/download/{tag}/", base());
+    let dl = format!("{}/{REPO}/-/releases/{tag}/downloads/", base());
     let a = agent();
     let sums = a
         .get(&format!("{dl}SHA256SUMS.txt"))
@@ -219,6 +222,19 @@ pub fn restart() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn le_a_tag_do_gitlab() {
+        let t = |s: &str| tag_from(s);
+        assert_eq!(
+            t("https://gitlab.com/g/p/-/releases/v1.0.7"),
+            Some("v1.0.7".into())
+        );
+        assert_eq!(t("https://gitlab.com/users/sign_in"), None);
+        assert_eq!(t("https://gitlab.com/g/p/-/releases/"), None);
+        assert_eq!(t("https://gitlab.com/g/p/-/releases/../x"), None);
+        assert_eq!(t(""), None);
+    }
 
     #[test]
     fn compara_versoes() {

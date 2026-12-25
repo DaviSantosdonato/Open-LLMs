@@ -10,13 +10,13 @@ import (
 	"time"
 )
 
-// RemoteURL e a lista de IAs publicadas pela comunidade. Fica no GitHub para
+// RemoteURL e a lista de IAs publicadas pela comunidade. Fica no GitLab para
 // que uma IA nova apareca no seletor de todo mundo sem precisar de versao nova.
-var RemoteURL = "https://raw.githubusercontent.com/OpenWorld-lab/Open-LLMs/main/catalogo.json"
+var RemoteURL = "https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/catalogo.json"
 
 // RemoteAPI entrega a mesma lista sem o cache de alguns minutos do link acima,
 // para uma IA recem-publicada aparecer na hora.
-var RemoteAPI = "https://api.github.com/repos/OpenWorld-lab/Open-LLMs/contents/catalogo.json?ref=main"
+var RemoteAPI = "https://gitlab.com/api/v4/projects/openworld-lab-group%2FOpen-LLMs/repository/files/catalogo.json/raw?ref=main"
 
 // RemoteFamily e o grupo dessas IAs no seletor.
 const RemoteFamily = "Comunidade"
@@ -58,9 +58,9 @@ func LoadRemote(home string) {
 }
 
 func fetchRemote(home string) ([]byte, error) {
-	b, err := get(RemoteAPI, "application/vnd.github.raw")
-	if err != nil { // limite da API (60 por hora por IP) ou fora do ar: usa o link comum
-		b, err = get(RemoteURL, "")
+	b, err := get(RemoteAPI)
+	if err != nil { // limite da API ou fora do ar: usa o link comum
+		b, err = get(RemoteURL)
 	}
 	if err != nil {
 		return nil, err
@@ -104,13 +104,10 @@ func addRemote(b []byte) {
 	}
 }
 
-func get(url, accept string) ([]byte, error) {
+func get(url string) ([]byte, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
-	}
-	if accept != "" {
-		req.Header.Set("Accept", accept)
 	}
 	req.Header.Set("User-Agent", "open-llms")
 	resp, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)

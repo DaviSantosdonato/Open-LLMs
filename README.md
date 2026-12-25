@@ -1,13 +1,13 @@
-<p align="center"><img src="docs/banner.png" alt="Open LLMs" width="100%"></p>
+<div align="center"><img src="docs/banner.png" alt="Open LLMs" width="100%"></div>
 
-<p align="center"><img src="brand/logo.png" width="96" alt="Open-LLMs"></p>
+<div align="center"><img src="brand/logo.png" width="96" alt="Open-LLMs"></div>
 
-<h1 align="center">Open-LLMs</h1>
-<p align="center"><b>IAs no seu PC, só com o processador e a RAM.</b><br>Escolha no menu, baixe e converse. Sem placa de vídeo, sem conta, sem nuvem.</p>
+<div align="center"><h1>Open-LLMs</h1></div>
+<div align="center"><b>IAs no seu PC, só com o processador e a RAM.</b><br>Escolha no menu, baixe e converse. Sem placa de vídeo, sem conta, sem nuvem.</div>
 
 ---
 
-<p align="center"><img src="docs/img/1-inicio.png" width="820" alt="Tela inicial do Open-LLMs"></p>
+<div align="center"><img src="docs/img/1-inicio.png" width="820" alt="Tela inicial do Open-LLMs"></div>
 
 O Open-LLMs baixa modelos de IA e roda no seu computador. Cinco pontos fazem a diferença:
 
@@ -23,11 +23,11 @@ Rode `open-llms` sem nada e abre a interface no terminal. Na tela inicial, é s�
 
 Na conversa, as mensagens ficam à esquerda e um painel à direita mostra a IA em uso, quanto da memória da conversa já foi usada, a velocidade e a máquina:
 
-<p align="center"><img src="docs/img/2-conversa.png" width="820" alt="Conversa no Open-LLMs"></p>
+<div align="center"><img src="docs/img/2-conversa.png" width="820" alt="Conversa no Open-LLMs"></div>
 
 O **Ctrl+P** abre o seletor de IA por cima da tela, com busca. Cada IA tem uma bolinha: verde se cabe na sua RAM, amarela se fica apertado, vermelha se não cabe. ✓ = já baixada.
 
-<p align="center"><img src="docs/img/3-seletor.png" width="820" alt="Seletor de IA (Ctrl+P)"></p>
+<div align="center"><img src="docs/img/3-seletor.png" width="820" alt="Seletor de IA (Ctrl+P)"></div>
 
 O **Ctrl+R** abre o histórico: toda conversa fica salva no seu PC (em `~/.open-llms/conversas`), com busca pelo texto. Enter reabre a conversa com a mesma IA e dá para continuar de onde parou; Ctrl+D apaga.
 
@@ -35,7 +35,7 @@ A **memória** vale entre conversas: escreva "lembra que…" (por exemplo, *lemb
 
 O **Ctrl+K** abre a lista de comandos:
 
-<p align="center"><img src="docs/img/4-comandos.png" width="820" alt="Lista de comandos (Ctrl+K)"></p>
+<div align="center"><img src="docs/img/4-comandos.png" width="820" alt="Lista de comandos (Ctrl+K)"></div>
 
 | Tecla | O que faz |
 | --- | --- |
@@ -71,7 +71,7 @@ open-llms app
 
 Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em toda versão para Windows, Linux e Mac (chip Apple e Intel). O app liga o motor do Open-LLMs sozinho e desliga junto quando você fecha a janela; as IAs são as mesmas do terminal, na mesma pasta.
 
-<p align="center"><img src="docs/img/5-app-inicio.png" width="820" alt="Tela inicial do app do Open-LLMs"></p>
+<div align="center"><img src="docs/img/5-app-inicio.png" width="820" alt="Tela inicial do app do Open-LLMs"></div>
 
 O que dá para fazer nele:
 
@@ -91,13 +91,13 @@ O que dá para fazer nele:
 - **Plugins.** Pacotes que juntam skills e servidores MCP, instalados de um repositório Git ou de uma pasta (Configurações → Plugins). Formato logo abaixo.
 - **Atualiza sozinho.** Cada mudança no código vira uma versão nova; o app confere ao abrir e a cada minuto, baixa e confere o SHA256. Se a versão nova chega logo ao abrir, antes de você mexer, ele já reabre nela; se chega com o app em uso, aparece **Reiniciar para atualizar** (e ela vale na próxima vez que abrir). Dá para desligar em Configurações → Sobre e licenças.
 
-<p align="center"><img src="docs/img/6-app-agente.png" width="820" alt="O agente contando as linhas de um arquivo com um comando"></p>
+<div align="center"><img src="docs/img/6-app-agente.png" width="820" alt="O agente contando as linhas de um arquivo com um comando"></div>
 
-<p align="center"><img src="docs/img/7-app-web.png" width="820" alt="O agente pesquisando na web"></p>
+<div align="center"><img src="docs/img/7-app-web.png" width="820" alt="O agente pesquisando na web"></div>
 
-<p align="center"><img src="docs/img/8-app-mcp.png" width="820" alt="O agente usando uma ferramenta de um servidor MCP"></p>
+<div align="center"><img src="docs/img/8-app-mcp.png" width="820" alt="O agente usando uma ferramenta de um servidor MCP"></div>
 
-<p align="center"><img src="docs/img/9-app-extensoes.png" width="820" alt="Servidores MCP nas configurações do app"></p>
+<div align="center"><img src="docs/img/9-app-extensoes.png" width="820" alt="Servidores MCP nas configurações do app"></div>
 
 ### Treinar
 
@@ -109,9 +109,9 @@ A página **Treinar** (no menu lateral) tem dois modos:
   - **Cérebro ao vivo**: mande uma mensagem e veja, palavra por palavra, quanto cada bloco da IA (atenção, rede de neurônios, memória) mudou o "pensamento" e para quais palavras anteriores a atenção olhou. São as medidas reais do motor, não uma animação.
   - **Ajuste de comportamento**: dê exemplos de dois jeitos de falar (por exemplo, animado e triste). O motor mede no cérebro a camada em que os dois mais se separam e, nas respostas, empurra a IA para um dos lados, com a força que você escolher. A resposta com e sem o ajuste aparece lado a lado. Muda o jeito, o tom e o estilo; não ensina fatos novos.
 
-<p align="center"><img src="docs/img/12-app-treinadora.png" width="820" alt="Treinar com uma IA treinadora: a treinadora da OpenRouter, a aluna do PC e o objetivo"></p>
+<div align="center"><img src="docs/img/12-app-treinadora.png" width="820" alt="Treinar com uma IA treinadora: a treinadora da OpenRouter, a aluna do PC e o objetivo"></div>
 
-<p align="center"><img src="docs/img/11-app-treinar.png" width="820" alt="Página Treinar: o mapa do cérebro do Qwen3 4B com o ajuste animado × triste"></p>
+<div align="center"><img src="docs/img/11-app-treinar.png" width="820" alt="Página Treinar: o mapa do cérebro do Qwen3 4B com o ajuste animado × triste"></div>
 
 Pela API: `"open_llms": {"cerebro": true}` no pedido de conversa manda o que a IA fez a cada palavra; `POST /v1/ajuste` com `{"model", "a": [...], "b": [...]}` mede o ajuste, e `"open_llms": {"ajuste": 1.5}` usa ele na resposta. `POST /v1/treino` com `{"model", "nome", "exemplos": [{"pergunta", "resposta"}]}` treina um LoRA (`GET /v1/treino` mostra o andamento, `DELETE /v1/treino` para); a IA treinada responde como `"model": "<ia>+<nome>"`, e `GET /v1/lora` lista os treinos salvos.
 
@@ -311,7 +311,7 @@ open-llms hf-login                                   # uma vez: chave de escrita
 open-llms converter Qwen/Qwen2.5-1.5B-Instruct --publicar
 ```
 
-Converte, sobe para `Openworld-lab/<modelo>-GGUF` (com a licença e os créditos do original) e acrescenta a IA em `catalogo.json` pelo `gh` (GitHub CLI). Exige ser membro da Openworld-lab e ter permissão no repositório.
+Converte, sobe para `Openworld-lab/<modelo>-GGUF` (com a licença e os créditos do original) e acrescenta a IA em `catalogo.json` pelo `glab` (GitLab CLI). Exige ser membro da Openworld-lab e ter permissão no repositório.
 
 </details>
 
@@ -371,25 +371,25 @@ Por que a geração não passa muito disso: na CPU, a cada token o PC lê o mode
 **Windows** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/OpenWorld-lab/Open-LLMs/main/install.ps1 | iex
+irm https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.ps1 | iex
 ```
 
-**Linux e Mac**:
+Ou baixe direto: [**app de janela**](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-app-windows-amd64.exe) ou [programa do terminal](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-windows-amd64.exe) (Windows de 64 bits).
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenWorld-lab/Open-LLMs/main/install.sh | bash
-```
+**Linux e Mac**: os arquivos ainda não estão no GitLab. Por enquanto, [compile você mesmo](#compilar).
 
-O instalador põe o `open-llms` (terminal) e o app de janela; no Windows, o app ganha atalho no Menu Iniciar e na área de trabalho, e no Linux, no menu de aplicativos. Depois, abra o app pelo atalho ou um terminal novo e digite `open-llms`. Se preferir, baixe os executáveis direto na página de [releases](https://github.com/OpenWorld-lab/Open-LLMs/releases/latest): eles também se atualizam sozinhos. No Windows, basta baixar o `open-llms-windows-amd64.exe` e abrir com dois cliques: ele pergunta se você quer o app de janela (o padrão, que abre com Enter; na primeira vez ele baixa o app antes) ou a interface no terminal (digite 2).
+> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O projeto mudou para o GitLab, e só a partir da 1.0.7 o programa procura atualizações aqui.
 
-Você só instala uma vez. Cada mudança no código vira uma versão nova sozinha. O `open-llms` confere ao abrir; o app confere ao abrir e a cada minuto. Se tiver versão nova, baixa, confere o SHA256 e troca o executável; rodar o instalador de novo também deixa tudo na última versão. Para atualizar na hora, use `open-llms atualizar`. Para desligar a atualização automática, defina `OPEN_LLMS_NO_UPDATE=1`.
+O instalador põe o `open-llms` (terminal) e o app de janela; o app ganha atalho no Menu Iniciar e na área de trabalho. Depois, abra o app pelo atalho ou um terminal novo e digite `open-llms`. Se preferir, baixe os executáveis direto na página de [releases](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases).
+
+Depois disso, o programa se atualiza sozinho. O `open-llms` confere ao abrir; o app confere ao abrir e a cada minuto. Se tiver versão nova, baixa, confere o SHA256 e troca o executável; rodar o instalador de novo também deixa tudo na última versão. Para atualizar na hora, use `open-llms atualizar`. Para desligar a atualização automática, defina `OPEN_LLMS_NO_UPDATE=1`.
 
 ## Compilar
 
 Para compilar você mesmo, use o [Go](https://go.dev/dl/) 1.27 ou mais novo:
 
 ```bash
-git clone https://github.com/OpenWorld-lab/Open-LLMs.git
+git clone https://gitlab.com/openworld-lab-group/Open-LLMs.git
 cd Open-LLMs
 go build ./cmd/open-llms
 ```
