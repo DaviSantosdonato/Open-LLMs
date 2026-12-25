@@ -212,7 +212,7 @@ fn engine_err(e: ureq::Error) -> String {
 /// Uma resposta inteira da treinadora.
 fn ask(cfg: &Cfg, msgs: &[(String, String)], cancel: &Arc<AtomicBool>) -> Result<String, String> {
     let mut req = cfg.chat.clone();
-    req.messages = msgs.to_vec();
+    req.messages = msgs.iter().map(|(r, t)| llm::ChatMsg::new(r, t)).collect();
     let mut out = String::new();
     let mut err = None;
     llm::stream_chat(req, cancel.clone(), |ev| match ev {
@@ -701,7 +701,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if c.logging_in {
-                        ui.spinner();
+                        crate::theme::spinner(ui);
                         ui.label(RichText::new("Esperando você entrar no navegador…").color(p.muted).size(13.0));
                     } else if theme::primary_button(ui, p, "Entrar com a OpenRouter", true).clicked() {
                         login = true;
@@ -727,7 +727,7 @@ impl App {
                         Fetch::Done => {
                             let sel = c.models.iter().find(|m| m.id == c.model).map(|m| m.name.clone()).unwrap_or_else(|| c.model.clone());
                             egui::ComboBox::from_id_salt("coach_model").selected_text(sel).width(320.0).height(360.0).show_ui(ui, |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut c.model_filter).hint_text("Procurar (ex.: qwen, deepseek, grátis)").desired_width(300.0));
+                                ui.add(egui::TextEdit::singleline(&mut c.model_filter).margin(theme::FIELD).hint_text("Procurar (ex.: qwen, deepseek, grátis)").desired_width(300.0));
                                 let f = c.model_filter.trim().to_lowercase();
                                 for m in &c.models {
                                     if f.is_empty() || m.name.to_lowercase().contains(&f) || m.id.contains(&f) {
@@ -737,7 +737,7 @@ impl App {
                             });
                         }
                         _ => {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(RichText::new("Buscando as IAs abertas…").color(p.muted).size(13.0));
                         }
                     });
@@ -761,10 +761,10 @@ impl App {
                 });
                 ui.end_row();
                 ui.label(RichText::new("Objetivo").color(p.muted).size(13.0));
-                ui.add_enabled(!busy, egui::TextEdit::multiline(&mut c.goal).hint_text("Ex.: especialista em cibersegurança, código e engenharia reversa").desired_rows(2).desired_width(ui.available_width()));
+                ui.add_enabled(!busy, egui::TextEdit::multiline(&mut c.goal).margin(theme::FIELD).hint_text("Ex.: especialista em cibersegurança, código e engenharia reversa").desired_rows(2).desired_width(ui.available_width()));
                 ui.end_row();
                 ui.label(RichText::new("Nome").color(p.muted).size(13.0));
-                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut c.name).hint_text(if c.goal.trim().is_empty() { "nome do treino".to_string() } else { slug(&c.goal) }).desired_width(260.0));
+                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut c.name).margin(theme::FIELD).hint_text(if c.goal.trim().is_empty() { "nome do treino".to_string() } else { slug(&c.goal) }).desired_width(260.0));
                 ui.end_row();
             });
             ui.add_space(4.0);
@@ -781,7 +781,7 @@ impl App {
                     if theme::ghost_button(ui, p, "Parar", true).clicked() {
                         stop = true;
                     }
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("A treinadora está trabalhando. Pode levar de minutos a horas, e o processador fica no máximo nesse tempo; o app pode ficar aberto em outra página.").color(p.muted).size(13.0));
                 } else if theme::primary_button(ui, p, "Começar o treino", !c.goal.trim().is_empty() && !c.student.is_empty() && !c.model.is_empty()).clicked() {
                     start = true;

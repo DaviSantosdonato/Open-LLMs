@@ -4,9 +4,10 @@
 //! OPEN_LLMS_MEDIR_MOTOR=http://127.0.0.1:porta/v1 OPEN_LLMS_MEDIR_IAS=ia1,ia2
 //! cargo test --release medir_agente -- --ignored --nocapture
 //! Opcional: OPEN_LLMS_MEDIR_TAREFAS=ola,contar, OPEN_LLMS_MEDIR_SAIDA=pasta
-//! (guarda cada conversa e um resultados.jsonl) e OPEN_LLMS_MEDIR_COM=llama.cpp
+//! (guarda cada conversa e um resultados.jsonl), OPEN_LLMS_MEDIR_PENSAR=512
+//! (tokens de raciocinio; sem ele, igual ao app) e OPEN_LLMS_MEDIR_COM=llama.cpp
 //! (a mesma IA pelo llama.cpp, que le o pedido mais rapido).
-use crate::agent::{agent_system, chat_history, reply_commands, run_step, tool_report};
+use crate::agent::{agent_system, chat_history, reply_commands, run_step};
 use crate::llm::{self, ChatRequest, LlmEvent};
 use crate::model::{AgentMode, CmdStatus, Message, Prompts, Role};
 use std::path::{Path, PathBuf};
@@ -58,6 +59,8 @@ const TEXTO: &str = "O vento soprava forte na praia naquela manhã de inverno e 
 ficaram no porto esperando o mar acalmar enquanto os pescadores consertavam as redes \
 e contavam histórias antigas sobre tempestades e viagens longas";
 
+const PRODUTOS: &str = "[\n  {\"nome\": \"caneta\", \"preco\": 3.5},\n  {\"nome\": \"caderno\", \"preco\": 19.9},\n  {\"nome\": \"mochila\", \"preco\": 189.0}\n]\n";
+
 fn tarefas() -> Vec<Tarefa> {
     vec![
         Tarefa {
@@ -65,6 +68,12 @@ fn tarefas() -> Vec<Tarefa> {
             pedido: "Crie um arquivo ola.py que imprime exatamente: Olá, mundo! Depois rode ele para conferir.",
             preparar: nada,
             conferir: |d, _| python(d, &["ola.py"]).contains("Olá, mundo!"),
+        },
+        Tarefa {
+            nome: "pesquisa",
+            pedido: "Pesquise na internet qual é o site oficial da linguagem de programação Zig e salve só o endereço em site.txt.",
+            preparar: nada,
+            conferir: |d, _| ler(d, "site.txt").contains("ziglang.org"),
         },
         Tarefa {
             nome: "contar",
@@ -161,6 +170,60 @@ fn tarefas() -> Vec<Tarefa> {
             },
         },
         Tarefa {
+            nome: "renomear",
+            pedido: "Renomeie todos os arquivos .txt da pasta fotos para .md, sem mudar o conteúdo.",
+            preparar: |d| {
+                escrever(d, "fotos/praia.txt", "areia\n");
+                escrever(d, "fotos/serra.txt", "neblina\n");
+                escrever(d, "fotos/leia.csv", "a,b\n");
+            },
+            conferir: |d, _| {
+                ler(d, "fotos/praia.md") == "areia\n"
+                    && ler(d, "fotos/serra.md") == "neblina\n"
+                    && ler(d, "fotos/leia.csv") == "a,b\n"
+                    && !d.join("fotos/praia.txt").exists()
+            },
+        },
+        Tarefa {
+            nome: "preco",
+            pedido: "No produtos.json, mude o preço do caderno para 25.9. O resto fica igual.",
+            preparar: |d| escrever(d, "produtos.json", PRODUTOS),
+            conferir: |d, _| {
+                let novo = serde_json::from_str::<serde_json::Value>(&ler(d, "produtos.json"));
+                let mut v: serde_json::Value = serde_json::from_str(PRODUTOS).unwrap();
+                v[1]["preco"] = 25.9.into();
+                novo.is_ok_and(|n| n == v)
+            },
+        },
+        Tarefa {
+            nome: "achar",
+            pedido: "Em qual arquivo da pasta src está definida a função calcular_frete?",
+            preparar: |d| {
+                escrever(d, "src/pedido.py", "from envio import calcular_frete\n\ndef total(p):\n    return p + calcular_frete(p)\n");
+                escrever(d, "src/envio.py", "def calcular_frete(peso):\n    return peso * 2\n");
+                escrever(d, "src/util.py", "def frete_gratis():\n    return True\n");
+            },
+            conferir: |_, r| r.contains("envio.py") && !r.contains("util.py"),
+        },
+        Tarefa {
+            nome: "erro",
+            pedido: "Rodar o programa.py dá erro. Descubra o motivo e conserte.",
+            preparar: |d| {
+                escrever(d, "programa.py", "import json\n\ncfg = json.load(open('cfg.json'))\nprint('Olá, ' + cfg['usuario'])\n");
+                escrever(d, "cfg.json", "{\"nome\": \"Rita\"}\n");
+            },
+            conferir: |d, _| python(d, &["programa.py"]).trim() == "Olá, Rita",
+        },
+        Tarefa {
+            nome: "site",
+            pedido: "Crie um index.html com o título Minha Loja, um parágrafo de boas-vindas e um link para https://exemplo.com.",
+            preparar: nada,
+            conferir: |d, _| {
+                let t = ler(d, "index.html");
+                t.contains("Minha Loja") && t.contains("href=\"https://exemplo.com\"") && t.contains("<p")
+            },
+        },
+        Tarefa {
             nome: "script",
             pedido: "Escreva um script contar_palavras.py que recebe o nome de um arquivo e imprime quantas palavras ele tem. Teste com texto.txt.",
             preparar: |d| escrever(d, "texto.txt", TEXTO),
@@ -194,10 +257,16 @@ fn perguntar(
         model: ia.to_string(),
         system: system.to_string(),
         messages: chat_history(msgs),
-        extra: std::env::var("OPEN_LLMS_MEDIR_COM")
-            .ok()
-            .filter(|m| !m.is_empty())
-            .map(|m| serde_json::json!({"open_llms": {"motor": m}})),
+        extra: Some(
+            serde_json::json!({"temperature": crate::agent::TEMPERATURE, "open_llms": {
+                "motor": std::env::var("OPEN_LLMS_MEDIR_COM").unwrap_or_default(),
+                "pensar": std::env::var("OPEN_LLMS_MEDIR_PENSAR")
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| crate::agent::think_tokens(Default::default(), AgentMode::Code, msgs)),
+                "sem_memoria": true,
+            }}),
+        ),
         api_key: String::new(),
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -262,6 +331,15 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
         let mut cmds = reply_commands(&reply, AgentMode::Code);
         msgs.push(m);
         last = reply.clone();
+        if let Some(n) = cmds
+            .is_empty()
+            .then(|| crate::agent::unfinished(AgentMode::Code, &msgs))
+            .flatten()
+        {
+            log.push_str(&format!("\n## aviso\n{}\n", n.content));
+            msgs.push(n);
+            continue;
+        }
         if cmds.is_empty() {
             if reply.contains("```") {
                 r.fora_do_formato += 1;
@@ -276,7 +354,12 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
         r.passos += 1;
         r.comandos += cmds.len();
         for c in cmds.iter_mut() {
-            let out = if c.kind == "web" {
+            let out = if let Some(why) = (c.kind == "web")
+                .then(|| crate::tools::not_a_page(dir, &c.cmd))
+                .flatten()
+            {
+                why
+            } else if c.kind == "web" {
                 match crate::tools::read_page(&crate::tools::normalize_url(&c.cmd)) {
                     Ok((title, text)) => {
                         format!("Título: {title}\n\n{}", crate::tools::clip(&text, 12_000))
@@ -284,13 +367,22 @@ fn rodar(engine: &str, ia: &str, t: &Tarefa, dir: &Path, log: &mut String) -> Re
                     Err(e) => format!("Não consegui abrir {}: {e}", c.cmd),
                 }
             } else {
-                run_step(&c.kind, &c.cmd, dir, &Default::default(), &[], &[])
+                run_step(
+                    &c.kind,
+                    &c.cmd,
+                    dir,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    &crate::agent::seen_files(&msgs),
+                    &AtomicBool::new(false),
+                )
             };
             c.status = CmdStatus::Done(out);
         }
-        let rep = tool_report(&cmds);
-        log.push_str(&format!("\n## resultado\n{rep}\n"));
-        msgs.push(Message::new(Role::Tool, rep));
+        let rep = crate::agent::tool_message(&cmds, &msgs);
+        log.push_str(&format!("\n## resultado\n{}\n", rep.content));
+        msgs.push(rep);
     }
     r.segundos = start.elapsed().as_secs_f64();
     r.ok = (t.conferir)(dir, &last);

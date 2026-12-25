@@ -50,7 +50,7 @@ func LoadLocal(modelDir string) {
 			ID: id, Family: LocalFamily, Label: label,
 			File:   filepath.ToSlash(filepath.Join(LocalDir, filepath.Base(p))),
 			SizeGB: float64(st.Size()) / (1 << 30),
-			Strong: "Convertida por você a partir do Hugging Face.", OwnMotor: own, Local: true,
+			Strong: "Sua, do arquivo " + filepath.Base(p) + ".", OwnMotor: own, Local: true,
 		})
 	}
 }
@@ -74,8 +74,6 @@ func MotorFile(path string) bool {
 	defer g.Close()
 	return motorRuns(g)
 }
-
-// MotorArch diz se o motor proprio roda essa arquitetura.func MotorArch(arch string) bool { return motorArchs[arch] }
 
 func index(id string) int {
 	for i, m := range Models {

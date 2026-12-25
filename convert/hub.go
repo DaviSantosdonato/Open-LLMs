@@ -46,7 +46,7 @@ func HubFiles(repo string) ([]RepoFile, error) {
 			return resp, nil
 		case http.StatusUnauthorized, http.StatusForbidden:
 			resp.Body.Close()
-			return nil, fmt.Errorf("%s exige login ou aceitar a licenca no site do Hugging Face; baixe pelo navegador e converta a pasta", repo)
+			return nil, fmt.Errorf("%s nao existe, ou exige login ou aceitar a licenca no site do Hugging Face; confira o nome, ou baixe pelo navegador e converta a pasta", repo)
 		case http.StatusNotFound:
 			resp.Body.Close()
 			return nil, fmt.Errorf("repositorio %s nao encontrado no Hugging Face", repo)

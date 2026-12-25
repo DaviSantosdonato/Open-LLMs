@@ -269,7 +269,7 @@ impl App {
                     base_url: base.clone(),
                     model: model.clone(),
                     system: String::new(),
-                    messages: vec![("user".into(), prompt.clone())],
+                    messages: vec![llm::ChatMsg::new("user", prompt.clone())],
                     extra: Some(serde_json::json!({ "open_llms": x })),
                     api_key: String::new(),
                 };
@@ -351,9 +351,9 @@ impl App {
         egui::Frame::new()
             .inner_margin(Margin {
                 left: 40,
-                right: 40,
+                right: 0,
                 top: 28,
-                bottom: 20,
+                bottom: 2,
             })
             .show(ui, |ui| {
                 ui.label(
@@ -372,6 +372,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() - 40.0);
                         if self.brain.simple {
                             self.train_simple(ui, p);
                         } else {
@@ -389,10 +390,10 @@ impl App {
     fn train_simple(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut go: Option<Section> = None;
         let n_skills = self.skills.len();
-        let rows: [(&str, String, Option<(Section, &str)>); 3] = [
-            ("Skills", format!("Ensine passos e jeitos de fazer tarefas. A IA usa quando o pedido combina. Você tem {n_skills}."), Some((Section::Skills, "Abrir skills"))),
-            ("Integrações", "Conecte ferramentas e serviços (servidores MCP) para a IA usar nas conversas.".into(), Some((Section::Mcp, "Abrir integrações"))),
-            ("Documentos e teste", "Em breve: a IA responde com base nos seus arquivos, e você compara o antes e o depois lado a lado.".into(), None),
+        let rows: [(&str, String, (Section, &str)); 3] = [
+            ("Skills", format!("Ensine passos e jeitos de fazer tarefas. A IA usa quando o pedido combina. Você tem {n_skills}."), (Section::Skills, "Abrir skills")),
+            ("Integrações", "Conecte ferramentas e serviços (servidores MCP) para a IA usar nas conversas.".into(), (Section::Mcp, "Abrir integrações")),
+            ("Documentos", "Dê os seus arquivos para a IA consultar antes de responder: PDF, Word, Excel e outros.".into(), (Section::Docs, "Abrir documentos")),
         ];
         for (title, text, action) in rows {
             card(p).show(ui, |ui| {
@@ -406,20 +407,16 @@ impl App {
                                     .font(theme::strong(15.5))
                                     .color(p.text_strong),
                             );
-                            if action.is_none() {
-                                theme::badge(ui, "EM BREVE", p.muted, p.chip);
-                            }
                         });
                         ui.add_space(2.0);
                         ui.label(RichText::new(text).color(p.muted).size(13.5));
                     });
-                    if let Some((sec, label)) = action {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::ghost_button(ui, p, label, true).clicked() {
-                                go = Some(sec);
-                            }
-                        });
-                    }
+                    let (sec, label) = action;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::ghost_button(ui, p, label, true).clicked() {
+                            go = Some(sec);
+                        }
+                    });
                 });
             });
             ui.add_space(10.0);
@@ -466,7 +463,7 @@ impl App {
                         }
                     });
                 let w = (ui.available_width() - 110.0).max(160.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut b.prompt).hint_text("Escreva uma mensagem para a IA").desired_width(w));
+                let r = ui.add(egui::TextEdit::singleline(&mut b.prompt).margin(theme::FIELD).hint_text("Escreva uma mensagem para a IA").desired_width(w));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if b.running {
                     if theme::ghost_button(ui, p, "Parar", true).clicked() {
@@ -484,7 +481,7 @@ impl App {
             if !b.status.is_empty() {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new(&b.status).color(p.muted).size(13.0));
                 });
             }
@@ -523,16 +520,16 @@ impl App {
                 for (name, text, hint) in [(&mut b.a_name, &mut b.a, "jeito A"), (&mut b.b_name, &mut b.b, "jeito B")] {
                     ui.vertical(|ui| {
                         ui.set_width(half);
-                        ui.add(egui::TextEdit::singleline(name).hint_text(format!("Nome do {hint} (ex.: Formal)")).desired_width(half));
+                        ui.add(egui::TextEdit::singleline(name).margin(theme::FIELD).hint_text(format!("Nome do {hint} (ex.: Formal)")).desired_width(half));
                         ui.add_space(4.0);
-                        ui.add(egui::TextEdit::multiline(text).hint_text("Exemplos, um por linha").desired_rows(5).desired_width(half));
+                        ui.add(egui::TextEdit::multiline(text).margin(theme::FIELD).hint_text("Exemplos, um por linha").desired_rows(5).desired_width(half));
                     });
                 }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if b.measuring {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Medindo no cérebro…").color(p.muted).size(13.0));
                 } else if theme::primary_button(ui, p, "Medir no cérebro", !b.model.is_empty()).clicked() {
                     measure = true;

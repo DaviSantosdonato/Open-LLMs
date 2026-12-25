@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/OpenWorld-lab/Open-LLMs/internal/backend"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/catalog"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/chat"
+	"github.com/OpenWorld-lab/Open-LLMs/internal/docs"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/memory"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/runner"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/sys"
@@ -29,7 +31,7 @@ import (
 
 // Opener abre uma IA (baixando o que faltar). prog recebe o que esta
 // acontecendo e o andamento em bytes.
-type Opener func(ctx context.Context, r runner.Runner, m catalog.Model, ramGB float64, motor bool, prog func(label string, done, total int64)) (backend.Backend, error)
+type Opener func(ctx context.Context, r runner.Runner, m catalog.Model, ramGB float64, motor, vision bool, prog func(label string, done, total int64)) (backend.Backend, error)
 
 type Server struct {
 	R       runner.Runner
@@ -43,6 +45,7 @@ type Server struct {
 	be     backend.Backend
 	active string // id da IA carregada
 	motor  bool
+	vision bool          // carregada com o arquivo de visao
 	cached []backend.Msg // conversa que o motor tem no cache
 	status string        // o que esta fazendo agora (para /v1/status)
 	steers map[string]*steer
@@ -50,6 +53,13 @@ type Server struct {
 	train     *TrainState            // o treino atual (ou o ultimo)
 	loraCache map[string]*model.Lora // LoRAs ja lidos do disco
 	loraOn    string                 // o LoRA ligado na IA carregada ("" nenhum)
+
+	Embed EmbedFunc // calcula os vetores dos textos (trocado nos testes)
+	Hear  HearFunc  // escreve o que uma gravacao diz (trocado nos testes)
+	Say   SayFunc   // fala um pedaco de texto (trocado nos testes)
+	Draw  DrawFunc  // cria uma imagem (trocado nos testes)
+	help  helpers
+	lib   library
 }
 
 // steer e um ajuste de comportamento medido numa IA: a diferenca entre o
@@ -60,11 +70,16 @@ type steer struct {
 }
 
 func New(r runner.Runner, info sys.Info, version string) *Server {
-	return &Server{R: r, Info: info, Version: version, Open: OpenBackend}
+	s := &Server{R: r, Info: info, Version: version, Open: OpenBackend}
+	s.Embed = s.embed
+	s.Hear = s.hear
+	s.Say = s.say
+	s.Draw = s.draw
+	return s
 }
 
 // OpenBackend instala o que faltar e abre a IA no motor escolhido.
-func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram float64, motor bool, prog func(string, int64, int64)) (backend.Backend, error) {
+func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram float64, motor, vision bool, prog func(string, int64, int64)) (backend.Backend, error) {
 	step := func(label string) func(int64, int64) { return func(d, t int64) { prog(label, d, t) } }
 	if !motor && !r.HasEngine() {
 		if err := r.InstallEngineCtx(ctx, step("Instalando o llama.cpp")); err != nil {
@@ -76,6 +91,11 @@ func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram flo
 			return nil, err
 		}
 	}
+	if vision && !r.HasVision(mo) {
+		if err := r.InstallVisionCtx(ctx, mo, step("Baixando a visão de "+mo.Label)); err != nil {
+			return nil, err
+		}
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -83,7 +103,7 @@ func OpenBackend(ctx context.Context, r runner.Runner, mo catalog.Model, ram flo
 	if motor {
 		return backend.OpenMotor(r.ModelPath(mo), ram)
 	}
-	return backend.StartLlama(r, mo, ram)
+	return backend.StartLlama(r, mo, ram, vision)
 }
 
 // Listen atende em 127.0.0.1:port (0 = porta livre) e devolve a porta.
@@ -93,6 +113,8 @@ func (s *Server) Listen(port int) (net.Listener, error) {
 
 // Close fecha a IA carregada.
 func (s *Server) Close() {
+	s.lib.stop()
+	s.help.close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.be != nil {
@@ -106,6 +128,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/status", s.state)
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("POST /v1/ias", s.addModel)
+	mux.HandleFunc("DELETE /v1/ias/{id}", s.dropModel)
+	mux.HandleFunc("GET /v1/buscar", s.search)
+	mux.HandleFunc("GET /v1/buscar/arquivos", s.searchFiles)
+	mux.HandleFunc("POST /v1/embeddings", s.embeddings)
+	mux.HandleFunc("POST /v1/audio/transcriptions", s.transcribe)
+	mux.HandleFunc("POST /v1/ler", s.readFile)
+	mux.HandleFunc("POST /v1/falar", s.speakLines)
+	mux.HandleFunc("POST /v1/audio/speech", s.speech)
+	mux.HandleFunc("POST /v1/images/generations", s.images)
+	mux.HandleFunc("POST /v1/desenhar", s.drawLines)
+	mux.HandleFunc("GET /v1/documentos", s.listDocs)
+	mux.HandleFunc("POST /v1/documentos", s.addDocs)
+	mux.HandleFunc("DELETE /v1/documentos/{id}", s.dropDoc)
+	mux.HandleFunc("GET /v1/documentos/busca", s.searchDocs)
 	mux.HandleFunc("POST /v1/ajuste", s.measure)
 	mux.HandleFunc("DELETE /v1/ajuste", s.dropSteer)
 	mux.HandleFunc("POST /v1/treino", s.startTrain)
@@ -153,6 +190,11 @@ type extraInfo struct {
 	MotorProp  bool    `json:"motor_proprio"`
 	Convertida bool    `json:"convertida"`
 	Carregada  bool    `json:"carregada"`
+	Visao      bool    `json:"visao"`              // entende imagens
+	VisaoGB    float64 `json:"visao_gb,omitempty"` // arquivo a mais, baixado na primeira imagem
+	VisaoBaix  bool    `json:"visao_baixada,omitempty"`
+	Minha      bool    `json:"minha,omitempty"`   // trazida pela pessoa
+	Arquivo    string  `json:"arquivo,omitempty"` // onde esta, se for um arquivo dela
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
@@ -160,10 +202,11 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	active := s.active
 	s.mu.Unlock()
 	data := []modelInfo{}
-	for _, m := range catalog.Models {
+	for _, m := range catalog.All() {
 		data = append(data, modelInfo{m.ID, "model", 0, "open-llms", extraInfo{
 			m.Label, m.Family, m.Strong, m.SizeGB, m.MinRAM(), m.Fit(s.Info.RAMGB),
-			s.R.HasModel(m), m.OwnMotor, m.Local, m.ID == active}})
+			s.R.HasModel(m), m.OwnMotor, m.Local, m.ID == active,
+			m.Sees(), m.VisionGB, m.Sees() && s.R.HasVision(m), m.Added, m.Path}})
 	}
 	// as IAs treinadas aparecem como IAs novas: "base+nome"
 	for _, li := range s.savedLoras() {
@@ -173,7 +216,8 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, modelInfo{m.ID + "+" + li.Nome, "model", li.Data.Unix(), "open-llms", extraInfo{
 			m.Label + " + " + li.Nome, m.Family, fmt.Sprintf("Treinada com %d exemplos.", li.Exemplos), m.SizeGB, m.MinRAM(),
-			m.Fit(s.Info.RAMGB), s.R.HasModel(m), true, m.Local, false}})
+			m.Fit(s.Info.RAMGB), s.R.HasModel(m), true, m.Local, false,
+			false, 0, false, false, ""}}) // o treino so roda no motor proprio, que nao ve
 	}
 	writeJSON(w, map[string]any{"object": "list", "data": data})
 }
@@ -204,7 +248,11 @@ type chatReq struct {
 	Messages      []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
+		// ferramentas: o que a IA pediu, e a qual pedido este resultado responde
+		ToolCalls json.RawMessage `json:"tool_calls"`
+		ToolID    string          `json:"tool_call_id"`
 	} `json:"messages"`
+	tuning
 	Extra struct {
 		Motor string `json:"motor"` // "proprio" ou "llama.cpp"; vazio: o proprio quando der
 		// Cerebro manda, a cada palavra, o que a IA fez por dentro
@@ -218,35 +266,22 @@ type chatReq struct {
 		SemMemoria bool `json:"sem_memoria"`
 		// MemoriaAuto false: nao guarda sozinha o que a pessoa contou de si
 		MemoriaAuto *bool `json:"memoria_auto"`
+		// Pensar e quantos tokens a IA pode pensar antes de responder:
+		// 0 nao pensa, -1 sem limite
+		Pensar *int `json:"pensar"`
+		// Documentos: responde com base nestes documentos (os ids, ou "*"
+		// para todos)
+		Documentos []string `json:"documentos"`
 	} `json:"open_llms"`
-}
-
-// text aceita conteudo em texto ou na forma de partes [{type:text,text:...}].
-func text(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	json.Unmarshal(raw, &parts)
-	var b strings.Builder
-	for _, p := range parts {
-		if p.Text != "" {
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	var req chatReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&req); err != nil {
+		if big := (*http.MaxBytesError)(nil); errors.As(err, &big) {
+			fail(w, 413, fmt.Sprintf("o pedido passa de %d MB: mande menos imagens, ou menores", maxBody>>20))
+			return
+		}
 		fail(w, 400, "pedido invalido: "+err.Error())
 		return
 	}
@@ -260,30 +295,88 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		req.Extra.Lora = trained
 	}
 	req.Extra.Lora = LoraName(req.Extra.Lora)
+	tune, err := req.params(req.Extra.Pensar)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	tune.MaxTokens = req.MaxTokens
+	if req.MaxCompletion > 0 {
+		tune.MaxTokens = req.MaxCompletion
+	}
+	// so as conversas com ferramentas guardam o papel tool; nas outras ele
+	// segue como mensagem comum
+	tools := tune.NeedsLlama()
+	for _, m := range req.Messages {
+		tools = tools || present(m.ToolCalls)
+	}
 	motor := mo.OwnMotor && (req.Extra.Motor != "llama.cpp" || req.Extra.Lora != "")
 
 	var system []string
 	var hist []backend.Msg
+	images := 0
 	for _, m := range req.Messages {
-		t := text(m.Content)
+		msg, err := content(m.Role, m.Content)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		images += msg.Images()
+		t := msg.Content
 		switch m.Role {
 		case "system", "developer":
 			if strings.TrimSpace(t) != "" {
 				system = append(system, t)
 			}
 		case "assistant":
-			hist = append(hist, backend.Msg{Role: "assistant", Content: t})
-		default: // user, tool
+			if present(m.ToolCalls) {
+				msg.ToolCalls = m.ToolCalls
+			}
+			hist = append(hist, msg)
+		case "tool", "function":
+			if tools {
+				msg.Role, msg.ToolID = "tool", m.ToolID
+				hist = append(hist, msg)
+				continue
+			}
+			fallthrough
+		default:
 			if n := len(hist); n > 0 && hist[n-1].Role == "user" {
-				hist[n-1].Content += "\n\n" + t
+				hist[n-1].Join(msg)
 			} else {
-				hist = append(hist, backend.Msg{Role: "user", Content: t})
+				hist = append(hist, msg)
 			}
 		}
 	}
-	if len(hist) == 0 || hist[len(hist)-1].Role != "user" {
+	if len(hist) == 0 || hist[len(hist)-1].Role == "assistant" {
 		fail(w, 400, "a conversa precisa terminar com uma mensagem do usuario")
 		return
+	}
+	vision := images > 0
+	if tools {
+		switch {
+		case req.Extra.Lora != "":
+			fail(w, 400, "as IAs treinadas ainda nao usam ferramentas nem formato de resposta; use "+mo.ID)
+			return
+		case req.Extra.Ajuste != nil:
+			fail(w, 400, "o ajuste de comportamento nao funciona com ferramentas nem formato de resposta")
+			return
+		}
+		motor = false // o motor proprio ainda nao fala o formato das ferramentas
+	}
+	if vision {
+		switch {
+		case !mo.Sees():
+			fail(w, 400, fmt.Sprintf("a IA %s nao ve imagens. As que veem: %s", mo.ID, strings.Join(seers(), ", ")))
+			return
+		case req.Extra.Lora != "":
+			fail(w, 400, "as IAs treinadas so leem texto; para mandar imagens, use "+mo.ID)
+			return
+		case req.Extra.Ajuste != nil:
+			fail(w, 400, "o ajuste de comportamento nao funciona em conversas com imagem")
+			return
+		}
+		motor = false // o motor proprio so le texto
 	}
 	// "lembra que..." vai para a memoria, em qualquer app que use a API
 	// memoria automatica: so para mensagens que a pessoa escreveu (nao
@@ -291,7 +384,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	autoMem := ""
 	if !req.Extra.SemMemoria {
 		last := hist[len(hist)-1].Content
-		if fact, ok := memory.Detect(last); ok {
+		if fact, ok := memory.Detect(last); ok && hist[len(hist)-1].Role == "user" {
 			memory.Add(s.R.Home, fact)
 		} else if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "user" &&
 			(req.Extra.MemoriaAuto == nil || *req.Extra.MemoriaAuto) && memory.Worth(last) {
@@ -306,7 +399,15 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.gen.Lock()
 	defer s.gen.Unlock()
 
-	be, err := s.ensure(r.Context(), mo, motor, out.status)
+	if len(req.Extra.Documentos) > 0 {
+		if err := s.addSources(r.Context(), hist, req.Extra.Documentos, out); err != nil {
+			if r.Context().Err() == nil {
+				out.fail(err)
+			}
+			return
+		}
+	}
+	be, err := s.ensure(r.Context(), mo, motor, vision, out.status)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -365,14 +466,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		})
 		defer t.SetTrace(nil)
 	}
-	limit := req.MaxTokens
-	if req.MaxCompletion > 0 {
-		limit = req.MaxCompletion
-	}
-	lim, exact := be.(backend.Limiter)
+	limit := tune.MaxTokens
+	tune.OnTool = out.tool
+	tb, exact := be.(backend.Tuner)
 	if exact {
-		lim.SetMaxTokens(limit) // o motor conta os tokens de verdade
-		defer lim.SetMaxTokens(0)
+		tb.SetParams(tune) // o motor conta os tokens de verdade
+		defer tb.SetParams(backend.Params{})
 	}
 	gctx, stopGen := context.WithCancel(r.Context())
 	defer stopGen()
@@ -484,7 +583,7 @@ func (s *Server) measure(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gen.Lock()
 	defer s.gen.Unlock()
-	be, err := s.ensure(r.Context(), mo, true, func(string, int64, int64) {})
+	be, err := s.ensure(r.Context(), mo, true, false, func(string, int64, int64) {})
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -572,17 +671,21 @@ func same(a, b []backend.Msg) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].Role != b[i].Role || strings.TrimSpace(a[i].Content) != strings.TrimSpace(b[i].Content) {
+		if a[i].Role != b[i].Role || strings.TrimSpace(a[i].Content) != strings.TrimSpace(b[i].Content) || !slices.Equal(a[i].Parts, b[i].Parts) {
 			return false
 		}
 	}
 	return true
 }
 
-// ensure deixa a IA pedida carregada, no motor pedido.
-func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, status func(string, int64, int64)) (backend.Backend, error) {
+// ensure deixa a IA pedida carregada, no motor pedido. Carregada com a visao
+// ela tambem responde texto, entao so recarrega se a visao estiver faltando.
+func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor, vision bool, status func(string, int64, int64)) (backend.Backend, error) {
 	s.mu.Lock()
-	if s.be != nil && s.active == mo.ID && s.motor == motor {
+	// se o programa da IA caiu, abre outro em vez de falar com o que morreu
+	p, ok := s.be.(interface{ Alive() bool })
+	dead := ok && !p.Alive()
+	if s.be != nil && !dead && s.active == mo.ID && s.motor == motor && (s.vision || !vision) {
 		be := s.be
 		s.mu.Unlock()
 		return be, nil
@@ -599,7 +702,7 @@ func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, statu
 	s.mu.Unlock()
 
 	last := time.Time{}
-	be, err := s.Open(ctx, s.R, mo, s.Info.RAMGB, motor, func(label string, done, total int64) {
+	be, err := s.Open(ctx, s.R, mo, s.Info.RAMGB, motor, vision, func(label string, done, total int64) {
 		s.mu.Lock()
 		s.status = label
 		s.mu.Unlock()
@@ -619,7 +722,7 @@ func (s *Server) ensure(ctx context.Context, mo catalog.Model, motor bool, statu
 	if err != nil {
 		return nil, err
 	}
-	s.be, s.active, s.motor = be, mo.ID, motor
+	s.be, s.active, s.motor, s.vision = be, mo.ID, motor, vision
 	return be, nil
 }
 
@@ -634,7 +737,9 @@ type out struct {
 	think  strings.Builder
 	text   strings.Builder
 	head   bool
-	finish string // por que parou: stop, ou length no max_tokens
+	tools  []json.RawMessage // pedidos de ferramenta, em pedacos
+	source []docs.Hit        // trechos dos documentos usados na resposta
+	finish string            // por que parou: stop, tool_calls, ou length no max_tokens
 }
 
 func newOut(w http.ResponseWriter, stream bool, model string) *out {
@@ -682,11 +787,26 @@ func (o *out) delta(t string, thinking bool) {
 	}
 }
 
+// tool recebe um pedaco de pedido de ferramenta.
+func (o *out) tool(d json.RawMessage) {
+	o.tools = append(o.tools, d)
+	if o.stream {
+		o.chunk(map[string]any{"tool_calls": d}, nil, nil)
+	}
+}
+
 func (o *out) done(st backend.Stats) {
+	if len(o.tools) > 0 && o.finish == "stop" {
+		o.finish = "tool_calls"
+	}
 	// o contexto no fim e a conversa mandada mais a resposta: quem cobra por token le os dois
 	prompt := max(st.Ctx-st.Tokens, 0)
 	usage := map[string]any{"prompt_tokens": prompt, "completion_tokens": st.Tokens, "total_tokens": prompt + st.Tokens}
-	extra := map[string]any{"usage": usage, "open_llms": map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}}
+	info := map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}
+	if o.source != nil {
+		info["fontes"] = o.source
+	}
+	extra := map[string]any{"usage": usage, "open_llms": info}
 	if o.stream {
 		o.chunk(map[string]any{}, o.finish, extra)
 		fmt.Fprint(o.w, "data: [DONE]\n\n")
@@ -695,6 +815,12 @@ func (o *out) done(st backend.Stats) {
 	msg := map[string]any{"role": "assistant", "content": o.text.String()}
 	if o.think.Len() > 0 {
 		msg["reasoning_content"] = o.think.String()
+	}
+	if calls := backend.JoinTools(o.tools); len(calls) > 0 {
+		msg["tool_calls"] = calls
+		if o.text.Len() == 0 {
+			msg["content"] = nil
+		}
 	}
 	res := map[string]any{"id": o.id, "object": "chat.completion", "created": o.start.Unix(), "model": o.model,
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": o.finish}}}

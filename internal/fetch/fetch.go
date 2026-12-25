@@ -7,11 +7,15 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -27,6 +31,16 @@ func Download(url, dest string, prog Progress) error {
 // DownloadCtx e o Download que para quando ctx e cancelado; o .part fica,
 // e o proximo download continua dali.
 func DownloadCtx(ctx context.Context, url, dest string, prog Progress) error {
+	return DownloadSum(ctx, url, dest, "", prog)
+}
+
+// ErrSum indica um arquivo que chegou diferente do publicado.
+var ErrSum = errors.New("o arquivo baixado veio diferente do original")
+
+// DownloadSum confere o SHA-256 (em hexadecimal) antes de guardar o arquivo.
+// Com sum vazio, usa o que o Hugging Face informa; se ninguem informa, nao
+// ha com o que comparar e o arquivo passa.
+func DownloadSum(ctx context.Context, url, dest, sum string, prog Progress) error {
 	part := dest + ".part"
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
@@ -42,9 +56,18 @@ func DownloadCtx(ctx context.Context, url, dest string, prog Progress) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		lastErr = try(ctx, url, part, prog)
+		var told string
+		told, lastErr = try(ctx, url, part, prog)
 		if lastErr == nil {
-			return os.Rename(part, dest)
+			if sum != "" {
+				told = sum
+			}
+			if lastErr = check(ctx, part, told); lastErr == nil {
+				return os.Rename(part, dest)
+			}
+			if errors.Is(lastErr, ErrSum) {
+				os.Remove(part) // estragado: a proxima tentativa comeca do zero
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -53,24 +76,72 @@ func DownloadCtx(ctx context.Context, url, dest string, prog Progress) error {
 	return fmt.Errorf("nao consegui baixar %s: %w", url, lastErr)
 }
 
-func try(ctx context.Context, url, part string, prog Progress) error {
+// check compara o SHA-256 do arquivo com sum (vazio: nao ha o que comparar).
+func check(ctx context.Context, path, sum string) error {
+	if sum == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 4<<20)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n, err := f.Read(buf)
+		h.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, sum) {
+		return ErrSum
+	}
+	return nil
+}
+
+var isSum = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// try baixa uma vez e devolve o SHA-256 que o servidor informou, se informou.
+func try(ctx context.Context, url, part string, prog Progress) (sum string, err error) {
 	var have int64
 	if st, err := os.Stat(part); err == nil {
 		have = st.Size()
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return err
+		return sum, err
 	}
 	req.Header.Set("User-Agent", "open-llms")
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// o Hugging Face informa o SHA-256 na resposta que manda para o CDN
+	note := func(h http.Header) {
+		if s := strings.Trim(h.Get("X-Linked-Etag"), `"`); isSum.MatchString(s) {
+			sum = s
+		}
+	}
+	client := &http.Client{CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("redirecionamentos demais")
+		}
+		note(next.Response.Header)
+		return nil
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return sum, err
 	}
 	defer resp.Body.Close()
+	note(resp.Header)
 	flags := os.O_CREATE | os.O_WRONLY
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
@@ -79,9 +150,9 @@ func try(ctx context.Context, url, part string, prog Progress) error {
 		have = 0
 		flags |= os.O_TRUNC
 	case http.StatusRequestedRangeNotSatisfiable:
-		return nil // ja estava completo
+		return sum, nil // ja estava completo
 	default:
-		return fmt.Errorf("servidor respondeu %s", resp.Status)
+		return sum, fmt.Errorf("servidor respondeu %s", resp.Status)
 	}
 	total := int64(0)
 	if resp.ContentLength > 0 {
@@ -89,7 +160,7 @@ func try(ctx context.Context, url, part string, prog Progress) error {
 	}
 	f, err := os.OpenFile(part, flags, 0o644)
 	if err != nil {
-		return err
+		return sum, err
 	}
 	defer f.Close()
 	buf := make([]byte, 1<<20)
@@ -99,7 +170,7 @@ func try(ctx context.Context, url, part string, prog Progress) error {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, err := f.Write(buf[:n]); err != nil {
-				return err
+				return sum, err
 			}
 			done += int64(n)
 			if prog != nil && time.Since(last) > 200*time.Millisecond {
@@ -111,16 +182,16 @@ func try(ctx context.Context, url, part string, prog Progress) error {
 			break
 		}
 		if rerr != nil {
-			return rerr
+			return sum, rerr
 		}
 	}
 	if prog != nil {
 		prog(done, total)
 	}
 	if total > 0 && done < total {
-		return fmt.Errorf("download incompleto")
+		return sum, fmt.Errorf("download incompleto")
 	}
-	return nil
+	return sum, nil
 }
 
 // ExtractBinaries abre o pacote (zip ou tar.gz) e copia para destDir todos os

@@ -9,10 +9,11 @@
 
 <p align="center"><img src="docs/img/1-inicio.png" width="820" alt="Tela inicial do Open-LLMs"></p>
 
-O Open-LLMs baixa modelos de IA e roda no seu computador. Quatro pontos fazem a diferença:
+O Open-LLMs baixa modelos de IA e roda no seu computador. Cinco pontos fazem a diferença:
 
 - **Feito para CPU.** Ele vê quanta RAM o seu PC tem e mostra, para cada IA, se ela cabe ou não.
-- **Motor próprio.** Escrito do zero em Go e assembly, sem copiar o llama.cpp. Roda 14 das 15 IAs da lista: todos os Gemma 4 (12B, E4B e E2B), Qwen3, Llama, Phi-4 e os Nemotron da NVIDIA (incluindo a arquitetura híbrida Mamba + atenção do Nemotron 3 Nano). Só o Gemma 4 12B Q3 ainda usa o [llama.cpp](https://github.com/ggml-org/llama.cpp), até o nosso motor ler a compressão Q3_K.
+- **Motor próprio.** Escrito do zero em Go e assembly, sem copiar o llama.cpp. Roda 14 das 16 IAs da lista: todos os Gemma 4 (12B, E4B e E2B), Qwen3, Llama, Phi-4 e os Nemotron da NVIDIA (incluindo a arquitetura híbrida Mamba + atenção do Nemotron 3 Nano). O Gemma 4 12B Q3 usa o [llama.cpp](https://github.com/ggml-org/llama.cpp), até o nosso motor ler a compressão Q3_K, e o Qwen3-VL 2B também, porque o nosso motor só lê texto.
+- **IAs que veem imagens.** Mande uma foto ou um print e pergunte sobre ele, no app de janela ou pela API (veja [Imagens](#imagens)).
 - **Conversor próprio.** Pega um modelo original do Hugging Face e converte para o Open-LLMs, sem ferramenta de fora. Assim dá para usar IAs que não estão na lista.
 - **Sempre atualizado.** Você instala uma vez. Cada mudança no código vira uma versão nova, e o app se atualiza sozinho ao abrir.
 
@@ -54,7 +55,7 @@ O **Ctrl+K** abre a lista de comandos:
 
 ### Conversas longas
 
-O tamanho da memória da conversa (o contexto) é calculado para cada IA e para a RAM do seu PC: quanto mais RAM sobra depois de carregar a IA, maior o contexto, até 32 mil tokens. Num PC de 16 GB, o Qwen3 4B conversa com 32 mil tokens tanto no llama.cpp quanto no motor próprio; com pouca RAM, fica em 4 mil. O painel da direita mostra quanto já foi usado.
+O tamanho da memória da conversa (o contexto) é calculado para cada IA e para a RAM do seu PC: quanto mais RAM sobra depois de carregar a IA, maior o contexto, até 32 mil tokens. Num PC de 16 GB, o Qwen3 4B conversa com 16 mil tokens no llama.cpp e com 32 mil no motor próprio; com pouca RAM, fica em 4 mil. O painel da direita mostra quanto já foi usado.
 
 Quando a conversa enche, as mensagens mais antigas saem da memória da IA e as mais recentes continuam; o histórico salvo continua com tudo.
 
@@ -74,8 +75,14 @@ Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em
 
 O que dá para fazer nele:
 
-- **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser.
-- **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
+- **Conversar com as IAs do catálogo.** A IA que ainda não foi baixada baixa sozinha na primeira mensagem, com a barra de andamento. Quem pensa antes de responder (como o DeepSeek-R1) mostra o raciocínio fechado, para abrir se quiser. As respostas aparecem formatadas: títulos, listas, tabelas, código e links.
+- **Mandar imagens.** O botão **+** anexa PNG e JPG além de arquivos de texto, e a imagem aparece em miniatura na conversa. As IAs que servem para isso têm **vê imagens** na lista; se a escolhida só lê texto, o app avisa e não envia.
+- **Anexar documentos e áudios.** O **+** (ou arrastar para a janela) também aceita PDF, Word, Excel e áudios, inclusive os do WhatsApp: o áudio vira texto na conversa. Na primeira vez que você anexa um áudio, baixa uma IA de 1 GB que ouve.
+- **Criar imagens.** No menu de modo (Código, Perguntar…), escolha **Criar imagem** e descreva o que quer, em português. A IA da conversa passa o pedido para o inglês e a DreamShaper 8 LCM desenha em 512×512; para mudar algo, peça na mensagem seguinte. Num processador de 4 núcleos levou uns 40 segundos por imagem. Na primeira vez baixa 1,8 GB. Funciona no Windows e no Linux de 64 bits (Intel e AMD). Mãos, textos e cenas com muitos detalhes costumam sair errados.
+- **Ouvir as respostas.** O botão de alto-falante, embaixo de cada resposta, lê o texto em voz alta em português. Pula códigos e lê valores, datas e horas por extenso. A voz (feminina ou masculina) se escolhe em Configurações → Aparência. Na primeira vez baixa uma IA de 220 MB.
+- **Responder com base nos seus documentos.** Em Configurações → Documentos, adicione arquivos ou uma pasta. A IA consulta os trechos certos antes de responder e mostra de onde tirou (veja [Documentos](#documentos)).
+- **Trazer outra IA.** Em Configurações → Motor do Open-LLMs, escolha um arquivo GGUF do seu PC ou procure uma IA no Hugging Face (veja [Trazer outra IA](#trazer-outra-ia)).
+- **Um agente que trabalha numa pasta sua.** No modo Código ele cria e reescreve arquivos (só dentro da pasta de trabalho) e roda comandos (no PowerShell, no Windows); o app mostra cada passo e faz quando você aprova, ou sozinho no modo Automático. Ele só reescreve um arquivo seu depois de ler, e só pensa mais quando um passo dá errado ou se repete, para responder antes. Um comando que passa de 10 minutos é encerrado, e o botão de parar encerra na hora. Os modos Planejar, Perguntar e Depurar mudam o jeito de trabalhar.
 - **Acesso à internet.** O agente pesquisa na web e abre páginas para ler; a página aberta também aparece no painel Navegador da sessão.
 - **Painéis em cada sessão:** Terminal, Caderno (Python, guardando as variáveis entre células), Navegador e Arquivos (ler, editar e citar no chat com `@arquivo`).
 - **Memória**, a mesma do terminal: o que as IAs lembram de você entre conversas, em Configurações → Motor do Open-LLMs. No app ela também **guarda sozinha o que for importante**: quando você conta algo sobre você (nome, trabalho, projetos, como prefere as respostas), a IA anota depois de responder. Só fica o que estava mesmo na sua mensagem, e dá para desligar no mesmo lugar.
@@ -96,9 +103,9 @@ O que dá para fazer nele:
 
 A página **Treinar** (no menu lateral) tem dois modos:
 
-- **Simples**: skills e integrações (servidores MCP) num lugar só. Em breve: a IA responder com base nos seus documentos.
+- **Simples**: skills, integrações (servidores MCP) e documentos num lugar só.
 - **Complexo**, nas IAs do motor próprio:
-  - **Treinar com uma IA treinadora**: entre com a sua conta da OpenRouter (o login abre no navegador, sem copiar chave), escolha a treinadora numa lista que só tem IAs abertas, escolha uma IA baixada no PC (a aluna) e escreva o objetivo, por exemplo "especialista em cibersegurança, código e engenharia reversa". A treinadora trabalha sozinha: aplica uma prova, cria as aulas (exemplos de pergunta e resposta), manda o motor treinar, aplica a prova de novo e repete onde a aluna ainda erra. O treino é de verdade (LoRA nas últimas camadas, feito pelo próprio motor, no seu PC) e a IA treinada aparece na lista de IAs com o nome do treino no fim. Funciona nas IAs Llama e Qwen do motor próprio. As IAs marcadas como grátis na lista não custam nada (têm limite de uso por dia). A conversa do app continua só no PC: a OpenRouter é usada só pela treinadora. Treinar deixa o processador no máximo por bastante tempo.
+  - **Treinar com uma IA treinadora**: entre com a sua conta da OpenRouter (o login abre no navegador, sem copiar chave), escolha a treinadora numa lista que só tem IAs abertas, escolha uma IA baixada no PC (a aluna) e escreva o objetivo, por exemplo "especialista em cibersegurança, código e engenharia reversa". A treinadora trabalha sozinha: aplica uma prova, cria as aulas (exemplos de pergunta e resposta), manda o motor treinar, aplica a prova de novo e repete onde a aluna ainda erra. O treino é de verdade (LoRA nas últimas camadas, feito pelo próprio motor, no seu PC) e a IA treinada aparece na lista de IAs com o nome do treino no fim. Funciona nas IAs Llama e Qwen do motor próprio. Antes de treinar, a IA responde algumas perguntas gerais, e essas respostas entram no treino para ela esquecer menos do que já sabia; quando os exemplos estão aprendidos, o treino para sozinho. Mesmo assim, uma IA treinada com poucos exemplos ainda pode misturar o assunto novo em outras respostas, principalmente as pequenas. As IAs marcadas como grátis na lista não custam nada (têm limite de uso por dia). A conversa do app continua só no PC: a OpenRouter é usada só pela treinadora. Treinar deixa o processador no máximo por bastante tempo.
   - **Cérebro ao vivo**: mande uma mensagem e veja, palavra por palavra, quanto cada bloco da IA (atenção, rede de neurônios, memória) mudou o "pensamento" e para quais palavras anteriores a atenção olhou. São as medidas reais do motor, não uma animação.
   - **Ajuste de comportamento**: dê exemplos de dois jeitos de falar (por exemplo, animado e triste). O motor mede no cérebro a camada em que os dois mais se separam e, nas respostas, empurra a IA para um dos lados, com a força que você escolher. A resposta com e sem o ajuste aparece lado a lado. Muda o jeito, o tom e o estilo; não ensina fatos novos.
 
@@ -110,7 +117,7 @@ Pela API: `"open_llms": {"cerebro": true}` no pedido de conversa manda o que a I
 
 ### Fazer um plugin
 
-Um plugin é uma pasta (ou um repositório Git) com um `plugin.json`, uma pasta `skills/` com uma subpasta por skill e, se quiser, servidores MCP. `${PLUGIN_DIR}` vira o caminho da pasta do plugin:
+Um plugin é uma pasta (ou um repositório Git) com um `plugin.json`, uma pasta `skills/` com uma subpasta por skill e, se quiser, servidores MCP. Plugins feitos para o Claude Code (com `.claude-plugin/plugin.json`) também abrem, mas só as skills e os servidores MCP deles: comandos, agentes e hooks não rodam aqui. `${PLUGIN_DIR}` vira o caminho da pasta do plugin:
 
 ```json
 {
@@ -139,6 +146,93 @@ open-llms api --porta 9000
 
 `GET /v1/models` lista o catálogo (com o que já está baixado e o que cabe no PC), `GET /v1/status` mostra o estado do motor e `POST /v1/chat/completions` conversa, com ou sem `stream`. O `max_tokens` limita o tamanho da resposta: ela para nesse número de tokens e vem com `finish_reason` igual a `length`. A IA pedida é baixada e carregada sozinha. A API só atende pedidos deste PC.
 
+Também valem `temperature`, `top_p`, `seed`, `stop`, `reasoning_effort`, `response_format` e as **ferramentas** (`tools`, `tool_choice`), com `tool_calls` na resposta e mensagens do papel `tool`. Pedidos com ferramentas ou `response_format` rodam pelo llama.cpp. O que vier com valor inválido dá erro 400.
+
+As IAs que pensam antes de responder têm um limite de 1024 tokens de raciocínio, para não passar minutos pensando na CPU. Para mudar, use `"reasoning_effort"` (`none`, `minimal`, `low`, `medium`, `high` ou `max`, este sem limite) ou o número exato em `"open_llms": {"pensar": 512}` (`0` não pensa, `-1` sem limite). No app, a escolha fica em Configurações → Motor do Open-LLMs.
+
+### Imagens
+
+Quatro IAs da lista veem imagens. As quatro acertaram os testes, feitos no Linux, só com a CPU, com poucas imagens simples de resposta conhecida: formas, cores, contagem e texto escrito. Com fotos de verdade ainda não medimos.
+
+| IA | Baixa a mais na primeira imagem | Testada com imagem |
+| --- | --- | --- |
+| Qwen3-VL 2B (`qwen3-vl-2b`) | 0,45 GB | sim |
+| Gemma 4 E2B (`gemma4-e2b`) | 0,99 GB | sim |
+| Gemma 4 E4B (`gemma4-e4b`) | 0,99 GB | sim |
+| Gemma 4 12B (`gemma4-12b`) | 0,18 GB | sim |
+
+- Quem já tem um Gemma 4 não baixa a IA de novo: só o arquivo da visão, e só quando mandar a primeira imagem.
+- Com imagem na conversa, a resposta sai pelo llama.cpp, porque o motor próprio só lê texto. Na primeira imagem a IA é carregada de novo, e isso leva alguns segundos.
+- Na CPU, ler uma imagem leva de alguns segundos a mais de um minuto, conforme a IA e o PC. Imagens com mais de 1 milhão de pontos são reduzidas antes, então letra muito miúda pode se perder.
+- As IAs erram, principalmente as pequenas: confira o que for importante.
+- A interface do terminal ainda não manda imagens.
+
+Pela API, a imagem vai dentro do pedido, em base64, no formato da OpenAI:
+
+```json
+{
+  "model": "qwen3-vl-2b",
+  "messages": [{"role": "user", "content": [
+    {"type": "text", "text": "O que tem nesta imagem?"},
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+  ]}]
+}
+```
+
+São aceitos PNG e JPG, até 20 MB e 50 milhões de pontos cada, 8 por mensagem e 128 MB por pedido. O que a IA não pode receber dá erro 400 explicando o motivo: IA que só lê texto, endereço da internet no lugar da imagem, outro formato, áudio. O `GET /v1/models` diz em `open_llms.visao` quais IAs veem imagens.
+
+### Documentos
+
+A IA responde com base nos seus arquivos. Você adiciona os documentos uma vez; a cada pergunta, o Open-LLMs acha os trechos que têm a ver com ela, entrega para a IA e mostra quais usou. Tudo acontece no seu PC.
+
+- **Lê:** PDF, Word (docx), Excel (xlsx), PowerPoint (pptx), LibreOffice (odt, ods, odp), EPUB, HTML, texto, Markdown, CSV e código.
+- **Não lê:** PDF que é só foto de papel (sem texto dentro), arquivos com senha e os formatos antigos do Office (doc, xls, ppt).
+- Na primeira vez baixa a EmbeddingGemma 300M (0,33 GB), que entende o sentido dos textos. Ela fecha sozinha depois de 5 minutos parada.
+- Uma IA pequena pode errar mesmo com o trecho certo na frente: abra **Consultou** embaixo da resposta para conferir.
+
+Pela API:
+
+| Pedido | O que faz |
+|---|---|
+| `POST /v1/documentos` com `{"caminho": "C:/Docs"}` | adiciona um arquivo ou uma pasta (até 500 documentos) |
+| `GET /v1/documentos` | a biblioteca, o andamento da leitura e o que não deu para ler |
+| `GET /v1/documentos/busca?q=pergunta` | só os trechos, sem passar pela IA |
+| `DELETE /v1/documentos/<id>` | tira da biblioteca (o arquivo continua no PC) |
+| `"open_llms": {"documentos": ["*"]}` no pedido de conversa | responde consultando todos, ou só os ids da lista; os trechos vêm em `open_llms.fontes` |
+| `POST /v1/embeddings` | os vetores dos textos, no formato da OpenAI (`"model": "embeddinggemma-300m"`) |
+
+No `/v1/embeddings`, a contagem de tokens em `usage` é estimada.
+
+### Áudio
+
+`POST /v1/audio/transcriptions` escreve o que uma gravação diz, no formato da OpenAI: um formulário com o arquivo em `file` e, se quiser, `language` (ex.: `pt`) e `response_format` (`json` ou `text`).
+
+```bash
+curl http://127.0.0.1:11435/v1/audio/transcriptions -F file=@audio.ogg -F language=pt
+```
+
+`POST /v1/ler` com `{"caminho": "C:/Audios/reuniao.mp3"}` lê um áudio ou documento que já está no PC e responde em linhas de JSON: o andamento e, no fim, `texto`.
+
+Lê MP3, WAV, FLAC e OGG (inclusive o Opus, dos áudios do WhatsApp), até 200 MB e 4 horas. Não lê M4A. Na primeira vez baixa a Qwen3 ASR 0.6B (1 GB). Tudo acontece no seu PC. Nomes próprios e palavras raras são onde ela mais erra.
+
+`POST /v1/audio/speech` faz o contrário: lê um texto em voz alta, em português, também no formato da OpenAI.
+
+```bash
+curl http://127.0.0.1:11435/v1/audio/speech -H "Content-Type: application/json" -d '{"input": "A reunião começa às 9h.", "voice": "feminina"}' -o fala.wav
+```
+
+`voice` é `feminina` ou `masculina`, `response_format` é `wav` (padrão) ou `pcm`, e o texto vai até 20 mil letras. Não faz MP3 nem muda a velocidade. Na primeira vez baixa a Pocket TTS (220 MB). Usa só o processador.
+
+### Criar imagens
+
+`POST /v1/images/generations`, no formato da OpenAI, devolve um PNG em base64:
+
+```bash
+curl http://127.0.0.1:11435/v1/images/generations -H "Content-Type: application/json" -d '{"prompt": "um farol numa noite de tempestade", "open_llms": {"ia": "qwen3-4b"}}'
+```
+
+`size` é `512x512` (padrão), `768x512` ou `512x768`; `seed` repete a mesma imagem; é uma imagem por pedido. `open_llms.ia` é a IA que passa o pedido para o inglês; sem ela, usa a que já estiver ligada, ou manda o texto como veio. `POST /v1/desenhar` recebe o mesmo pedido e responde em linhas de JSON, com o andamento. Pedidos de nudez e sexo são recusados por um filtro de palavras.
+
 ## Comandos
 
 | Comando | O que faz |
@@ -163,12 +257,25 @@ Tudo fica em `~/.open-llms`. Para usar outra pasta, defina a variável `OPEN_LLM
 | Família | Modelos | De onde baixa |
 | --- | --- | --- |
 | Gemma 4 (Google) | 12B, 12B Q3, E4B, E2B | arquivos oficiais do [Google](https://huggingface.co/google) |
-| Qwen3 (Alibaba) | 8B, 4B, 1.7B, 0.6B | arquivos oficiais da [Alibaba](https://huggingface.co/Qwen) |
+| Qwen3 (Alibaba) | 8B, 4B, 1.7B, 0.6B, VL 2B (vê imagens) | arquivos oficiais da [Alibaba](https://huggingface.co/Qwen) |
 | Llama (Meta) | 3.1 8B, 3.2 3B, 3.2 1B | arquivos GGUF do [bartowski](https://huggingface.co/bartowski) |
 | Phi-4 (Microsoft) | mini, mini Q6 | arquivos GGUF da [Unsloth](https://huggingface.co/unsloth) |
 | Nemotron (NVIDIA) | 3.5 Bolt E4B, 3 Nano 4B | arquivos oficiais da [NVIDIA](https://huggingface.co/nvidia) |
 
 Cada IA baixa direto do Hugging Face, dos arquivos da coluna ao lado.
+
+## Trazer outra IA
+
+A lista não limita o que você pode usar. No app, em Configurações → Motor do Open-LLMs → **Trazer outra IA**:
+
+- **Um arquivo do seu PC:** escolha o `.gguf`. Ele fica onde está, sem cópia, e tirar a IA da lista não apaga o arquivo.
+- **Do Hugging Face:** procure pelo nome ou cole o endereço da página, veja os tamanhos e o que cabe no seu PC, e escolha um. Ela baixa na primeira mensagem.
+
+Se a IA vê imagens, o arquivo de visão (`mmproj`) é achado sozinho: no repositório, ou na mesma pasta do arquivo quando só há uma IA nela. Vale para as arquiteturas de conversa que o llama.cpp desta versão abre; se ele não conhecer, o app diz qual é. Ainda não entram IAs partidas em vários arquivos nem as que pedem login no Hugging Face.
+
+Pela API: `GET /v1/buscar?q=nome`, `GET /v1/buscar/arquivos?repo=dono/nome`, `POST /v1/ias` com `{"caminho": "C:/IAs/minha.gguf"}` ou `{"repo": "dono/nome", "arquivo": "ia.gguf"}`, e `DELETE /v1/ias/<id>`.
+
+Os arquivos baixados do Hugging Face e o llama.cpp são conferidos pelo SHA256 antes de usar.
 
 ## Converter outras IAs
 
@@ -291,6 +398,6 @@ Testes: `go test ./...`. O app de janela compila com o [Rust](https://rustup.rs)
 
 ## Licença
 
-Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT.
+Código aberto, sob a licença **MIT** ou a **Apache 2.0**, à sua escolha ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Cada IA tem a licença do seu fabricante, e o llama.cpp é MIT. A leitura de PDF usa o PDFium (BSD e Apache 2.0), pelo go-pdfium (MIT). A leitura de áudio usa go-mp3 (Apache 2.0), flac (domínio público), oggvorbis e Pion Opus (MIT). A voz é a [Pocket TTS](https://huggingface.co/kyutai/pocket-tts), da Kyutai (CC BY 4.0), convertida para GGUF pela [EryriLabs](https://huggingface.co/EryriLabs/pocket-tts-GGUF), com vozes doadas ao [Unmute Voice Donation Project](https://unmute.sh/voice-donation) (CC0). As imagens usam o [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT), a DreamShaper 8 LCM (CreativeML OpenRAIL-M, que [proíbe alguns usos](https://huggingface.co/spaces/CompVis/stable-diffusion-license)) e a TAESD (MIT).
 
 Parte do **Open World — your universe, open source**.

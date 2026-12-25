@@ -69,7 +69,7 @@ pub fn asset() -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::net::web()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
         .redirects(5)
@@ -79,7 +79,7 @@ fn agent() -> ureq::Agent {
 
 /// A tag da ultima versao, lendo o redirecionamento de /releases/latest.
 pub fn latest() -> Result<String, String> {
-    let a = ureq::AgentBuilder::new()
+    let a = crate::net::web()
         .timeout(Duration::from_secs(15))
         .redirects(0)
         .user_agent("open-llms-app")

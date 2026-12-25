@@ -35,6 +35,14 @@ pub struct CatModel {
     pub convertida: bool,
     #[serde(default)]
     pub carregada: bool,
+    /// Entende imagens.
+    #[serde(default)]
+    pub visao: bool,
+    /// Trazida pela pessoa, e o arquivo dela neste PC (se nao foi baixada).
+    #[serde(default)]
+    pub minha: bool,
+    #[serde(default)]
+    pub arquivo: String,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -235,6 +243,180 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(10))
         .build()
+}
+
+/// A resposta do motor, ou o motivo que ele deu para recusar.
+fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, String> {
+    match r {
+        Ok(r) => Ok(r),
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            Err(serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.pointer("/error/message")?.as_str().map(String::from))
+                .unwrap_or_else(|| format!("o motor respondeu {code}")))
+        }
+        Err(e) => Err(format!("não consegui falar com o motor: {e}")),
+    }
+}
+
+/// Pedidos que podem esperar a IA terminar uma resposta, ou a internet.
+fn patient() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+}
+
+pub enum Spoken {
+    Step(String),
+    Wav(Vec<u8>),
+}
+
+fn step(v: &serde_json::Value) -> Option<String> {
+    let s = v["status"].as_str()?;
+    let (n, all) = (
+        v["feito"].as_f64().unwrap_or(0.0),
+        v["total"].as_f64().unwrap_or(0.0),
+    );
+    Some(if all > 0.0 {
+        format!("{s} {:.0}%", 100.0 * n / all)
+    } else {
+        s.into()
+    })
+}
+
+/// Pede ao motor para ler um texto em voz alta. on recebe o andamento e cada
+/// frase, em WAV; se devolver false, para.
+pub fn speak(
+    base: &str,
+    text: &str,
+    voice: &str,
+    mut on: impl FnMut(Spoken) -> bool,
+) -> Result<(), String> {
+    use base64::Engine as _;
+    use std::io::BufRead;
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(300))
+        .build()
+        .post(&format!("{base}/falar"))
+        .send_json(serde_json::json!({"input": text, "voice": voice}));
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if v["fim"] == true {
+            return Ok(());
+        }
+        let ev = if let Some(w) = v["wav"].as_str() {
+            Spoken::Wav(
+                base64::engine::general_purpose::STANDARD
+                    .decode(w)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else if let Some(s) = step(&v) {
+            Spoken::Step(s)
+        } else {
+            continue;
+        };
+        if !on(ev) {
+            return Ok(());
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
+/// Pede ao motor para criar uma imagem. Devolve o PNG e o pedido em ingles;
+/// on recebe o andamento e, se devolver false, para.
+pub fn draw(
+    base: &str,
+    body: &serde_json::Value,
+    mut on: impl FnMut(String, u64, u64) -> bool,
+) -> Result<(Vec<u8>, String), String> {
+    use base64::Engine as _;
+    use std::io::BufRead;
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(900))
+        .build()
+        .post(&format!("{base}/desenhar"))
+        .send_json(body);
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if let Some(b) = v["imagem"].as_str() {
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(b)
+                .map_err(|e| e.to_string())?;
+            return Ok((png, v["pedido"].as_str().unwrap_or_default().into()));
+        }
+        let (n, all) = (&v["feito"], &v["total"]);
+        if !on(
+            v["status"].as_str().unwrap_or("Desenhando").into(),
+            n.as_u64().unwrap_or(0),
+            all.as_u64().unwrap_or(0),
+        ) {
+            return Err("Você parou a criação da imagem.".into());
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
+/// Pede ao motor para ler um documento ou um audio deste PC. Devolve o texto e
+/// se era audio; on recebe o andamento.
+pub fn read_file(
+    base: &str,
+    path: &std::path::Path,
+    mut on: impl FnMut(String),
+) -> Result<(String, bool), String> {
+    use std::io::BufRead;
+    // sem limite no total: um audio de uma hora demora
+    let r = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(900))
+        .build()
+        .post(&format!("{base}/ler"))
+        .send_json(serde_json::json!({"caminho": path.display().to_string()}));
+    for line in std::io::BufReader::new(answer(r)?.into_reader()).lines() {
+        let line = line.map_err(|e| format!("o motor parou no meio: {e}"))?;
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(e) = v["erro"].as_str() {
+            return Err(e.into());
+        }
+        if let Some(t) = v["texto"].as_str() {
+            return Ok((t.into(), v["tipo"] == "audio"));
+        }
+        if let Some(s) = step(&v) {
+            on(s);
+        }
+    }
+    Err("o motor parou no meio".into())
+}
+
+pub fn get<T: serde::de::DeserializeOwned>(url: &str, q: &[(&str, &str)]) -> Result<T, String> {
+    let mut r = patient().get(url);
+    for (k, v) in q {
+        r = r.query(k, v);
+    }
+    answer(r.call())?.into_json().map_err(|e| e.to_string())
+}
+
+pub fn post(url: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
+    answer(patient().post(url).send_json(body))?
+        .into_json()
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete(url: &str) -> Result<(), String> {
+    answer(patient().delete(url).call()).map(|_| ())
 }
 
 pub fn models(base: &str) -> Result<Vec<CatModel>, String> {

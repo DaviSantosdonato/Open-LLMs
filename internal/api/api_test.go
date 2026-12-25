@@ -24,7 +24,10 @@ type fake struct {
 	t      *tester
 	motor  bool
 	closed bool
+	dead   bool // o programa da IA caiu
 }
+
+func (f *fake) Alive() bool { return !f.dead }
 
 func (f *fake) Send(ctx context.Context, h []backend.Msg, d backend.Delta) (backend.Stats, error) {
 	f.t.got = append(f.t.got, h)
@@ -61,7 +64,7 @@ type tester struct {
 func newTester(t *testing.T) *tester {
 	tt := &tester{}
 	tt.s = New(runner.Runner{Home: t.TempDir()}, sys.Info{CPU: "Teste", RAMGB: 16, Threads: 4}, "v9.9.9")
-	tt.s.Open = func(ctx context.Context, r runner.Runner, m catalog.Model, ram float64, motor bool, prog func(string, int64, int64)) (backend.Backend, error) {
+	tt.s.Open = func(ctx context.Context, r runner.Runner, m catalog.Model, ram float64, motor, vision bool, prog func(string, int64, int64)) (backend.Backend, error) {
 		if m.ID == "qwen3-8b" {
 			return nil, errors.New("arquivo corrompido")
 		}
@@ -74,6 +77,9 @@ func newTester(t *testing.T) *tester {
 		eng := "llama"
 		if motor {
 			eng = "motor"
+		}
+		if vision {
+			eng += "+visao"
 		}
 		tt.opens = append(tt.opens, m.ID+"/"+eng)
 		return &fake{t: tt, motor: motor}, nil
@@ -306,5 +312,31 @@ func TestMaxTokens(t *testing.T) {
 	}
 	if _, body := tt.post(t, `{"model":"qwen3-4b","messages":[{"role":"user","content":"oi"}]}`); !strings.Contains(body, `"finish_reason":"stop"`) {
 		t.Fatalf("depois do corte: %s", body)
+	}
+}
+
+func TestReabreAIAQueCaiu(t *testing.T) {
+	tt := newTester(t)
+	const ask = `{"model":"qwen3-0.6b","messages":[{"role":"user","content":"oi"}]}`
+	post := func() {
+		resp, err := http.Post(tt.srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(ask))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatal(resp.Status)
+		}
+	}
+	post()
+	post()
+	if len(tt.opens) != 1 {
+		t.Fatalf("abriu %d vezes sem precisar", len(tt.opens))
+	}
+	tt.s.be.(*fake).dead = true
+	post()
+	if len(tt.opens) != 2 {
+		t.Errorf("abriu %d vezes; a IA caiu e devia abrir de novo", len(tt.opens))
 	}
 }

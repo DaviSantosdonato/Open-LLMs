@@ -251,7 +251,7 @@ fn denied(code: u16, headers: &[(String, String)]) -> String {
 
 /// Abre a conexao de eventos do formato antigo e espera o endereco dos pedidos.
 fn connect_sse(url: &str, headers: Vec<(String, String)>) -> Result<Transport, String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::net::web()
         .timeout_connect(Duration::from_secs(15))
         .build();
     let mut req = agent.get(url).set("Accept", "text/event-stream");
@@ -417,7 +417,7 @@ impl Client {
                 url: cfg.command.trim().to_string(),
                 headers: env_pairs(&cfg.env),
                 session: Mutex::new(None),
-                agent: ureq::AgentBuilder::new()
+                agent: crate::net::web()
                     .timeout_connect(Duration::from_secs(15))
                     .timeout(Duration::from_secs(300))
                     .build(),
@@ -932,6 +932,37 @@ pub fn call(reg: &Registry, spec: &str) -> String {
     c.call(tool, args)
 }
 
+/// O tipo de um argumento, com as opcoes aceitas e os campos de dentro.
+fn type_of(v: &Value, depth: usize) -> String {
+    if let Some(e) = v.get("enum").and_then(Value::as_array) {
+        let opts: Vec<String> = e.iter().take(12).map(Value::to_string).collect();
+        return format!("um de: {}", opts.join(", "));
+    }
+    let ty = match v.get("type") {
+        Some(Value::String(t)) => t.clone(),
+        Some(Value::Array(ts)) => {
+            let ts: Vec<&str> = ts.iter().filter_map(Value::as_str).collect();
+            ts.join(" ou ")
+        }
+        _ => "valor".into(),
+    };
+    if depth >= 3 {
+        return ty;
+    }
+    match (v.get("items"), v.get("properties")) {
+        (Some(i), _) => format!("lista de {}", type_of(i, depth + 1)),
+        (_, Some(Value::Object(p))) if !p.is_empty() => {
+            let fields: Vec<String> = p
+                .iter()
+                .take(12)
+                .map(|(k, v)| format!("{k}: {}", type_of(v, depth + 1)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        _ => ty,
+    }
+}
+
 /// Os argumentos de uma ferramenta em uma linha: nome (tipo, obrigatório).
 pub fn args_summary(schema: &Value) -> String {
     let req: Vec<&str> = schema
@@ -942,8 +973,7 @@ pub fn args_summary(schema: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(props) = schema.get("properties").and_then(Value::as_object) {
         for (k, v) in props {
-            let ty = v.get("type").and_then(Value::as_str).unwrap_or("valor");
-            let mut s = format!("{k} ({ty}");
+            let mut s = format!("{k} ({}", type_of(v, 0));
             if req.contains(&k.as_str()) {
                 s.push_str(", obrigatório");
             }
@@ -978,6 +1008,19 @@ mod tests {
                 ("A".to_string(), "1".to_string()),
                 ("Authorization".to_string(), "Bearer x".to_string())
             ]
+        );
+    }
+
+    #[test]
+    fn mostra_os_campos_de_dentro_e_as_opcoes() {
+        let s = json!({"properties": {
+            "itens": {"type": "array", "items": {"type": "object", "properties": {
+                "nome": {"type": "string"}, "notas": {"type": "array", "items": {"type": "string"}}}}},
+            "lugar": {"type": "string", "enum": ["Rio", "Natal"]}
+        }, "required": ["itens"]});
+        assert_eq!(
+            args_summary(&s),
+            "itens (lista de {nome: string, notas: lista de string}, obrigatório); lugar (um de: \"Rio\", \"Natal\")"
         );
     }
 
@@ -1032,6 +1075,28 @@ mod tests {
         check(&reg, "teste", "eco: oi olá");
         reg.lock().unwrap().clear(); // desliga o servidor
         let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    /// Liga um servidor de verdade e usa ele. Rode com OPEN_LLMS_MCP (o comando
+    /// ou o endereco) e OPEN_LLMS_MCP_USAR (blocos mcp separados por "---").
+    #[test]
+    #[ignore]
+    fn liga_servidor_de_verdade() {
+        let Ok(cmd) = std::env::var("OPEN_LLMS_MCP") else {
+            return;
+        };
+        let c = Client::connect(&ServerCfg::new("s", &cmd)).expect("deveria ligar");
+        for t in &c.tools {
+            eprintln!("- {}: {}", t.name, args_summary(&t.schema));
+        }
+        let reg: Registry = Arc::new(Mutex::new(HashMap::new()));
+        reg.lock().unwrap().insert("s".into(), Arc::new(c));
+        for b in std::env::var("OPEN_LLMS_MCP_USAR")
+            .unwrap_or_default()
+            .split("---")
+        {
+            eprintln!("> {}\n{}", b.trim(), call(&reg, b.trim()));
+        }
     }
 
     #[test]

@@ -1813,7 +1813,7 @@ mod tests {
             base_url: format!("{url}/v1"),
             model: m.clone(),
             system: "Responda curto.".into(),
-            messages: vec![("user".into(), "Diga oi.".into())],
+            messages: vec![crate::llm::ChatMsg::new("user", "Diga oi.")],
             extra: None,
             api_key: e.key,
         };

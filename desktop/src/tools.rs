@@ -1,7 +1,10 @@
 //! Comandos, o Python do caderno e a leitura de paginas.
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -20,7 +23,7 @@ fn shell(cmd: &str) -> (Command, Option<std::path::PathBuf>) {
 /// aspas e simbolos nao se perdem e os erros saem como texto.
 #[cfg(windows)]
 fn shell(cmd: &str) -> (Command, Option<std::path::PathBuf>) {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static N: AtomicU64 = AtomicU64::new(0);
     let script = format!(
         "$ProgressPreference='SilentlyContinue'
@@ -65,32 +68,123 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{head}\n… (saída cortada em {max} caracteres)")
 }
 
-/// Runs a command in a folder and returns everything it printed plus its exit code.
+/// Quanto um comando pode demorar. Passou disso, para com o que ja escreveu.
+pub const CMD_LIMIT: Duration = Duration::from_secs(600);
+
+/// Roda um comando na pasta e devolve tudo o que ele escreveu e o codigo de saida.
 pub fn run_command(cmd: &str, cwd: &Path) -> String {
+    run_until(cmd, cwd, CMD_LIMIT, &AtomicBool::new(false))
+}
+
+/// Encerra o programa e tudo o que ele abriu.
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .creation_flags(NO_WINDOW)
+        .output();
+    #[cfg(not(windows))]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Guarda o que chega de uma saida do programa, ate o fim dela. So o comeco
+/// fica na memoria: um programa em circulo pode escrever sem parar.
+fn collect(mut from: impl Read + Send + 'static) -> (Arc<Mutex<Vec<u8>>>, Arc<AtomicBool>) {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let end = Arc::new(AtomicBool::new(false));
+    let (b, e) = (buf.clone(), end.clone());
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = from.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let mut v = b.lock().unwrap();
+            if v.len() < MAX_OUTPUT * 4 {
+                v.extend_from_slice(&chunk[..n]);
+            }
+        }
+        e.store(true, Ordering::Relaxed);
+    });
+    (buf, end)
+}
+
+/// Como o run_command, mas para em `limit` ou quando `stop` virar verdadeiro.
+pub fn run_until(cmd: &str, cwd: &Path, limit: Duration, stop: &AtomicBool) -> String {
     let (mut c, tmp) = shell(cmd);
     // programas em Python escrevem com acento certo na saida
     c.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
-    let result = c.current_dir(cwd).stdin(Stdio::null()).output();
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0); // para encerrar junto o que o comando abrir
+    }
+    let spawned = c
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(t) = tmp {
+                let _ = std::fs::remove_file(t);
+            }
+            return format!("Não consegui rodar o comando: {e}");
+        }
+    };
+    let (out, out_end) = collect(child.stdout.take().expect("saida ligada acima"));
+    let (err, err_end) = collect(child.stderr.take().expect("saida ligada acima"));
+    let start = Instant::now();
+    let (mut code, mut why) = (-1, "");
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                code = st.code().unwrap_or(-1);
+                break;
+            }
+            Ok(None) if stop.load(Ordering::Relaxed) => why = "parado por você",
+            Ok(None) if start.elapsed() >= limit => why = "parado: passou do tempo limite",
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(_) => {}
+        }
+        kill_tree(&mut child);
+        break;
+    }
+    // um programa deixado em segundo plano segura a saida aberta: nao espera por ele
+    let end = Instant::now();
+    while !(out_end.load(Ordering::Relaxed) && err_end.load(Ordering::Relaxed))
+        && end.elapsed() < Duration::from_millis(500)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     if let Some(t) = tmp {
         let _ = std::fs::remove_file(t);
     }
-    match result {
-        Ok(o) => {
-            let mut s = String::from_utf8_lossy(&o.stdout).to_string();
-            let err = String::from_utf8_lossy(&o.stderr);
-            if !err.trim().is_empty() {
-                if !s.is_empty() && !s.ends_with('\n') {
-                    s.push('\n');
-                }
-                s.push_str(&err);
-            }
-            let code = o.status.code().unwrap_or(-1);
-            if code != 0 {
-                s.push_str(&format!("\n[código de saída {code}]"));
-            }
-            clip(s.trim_end(), MAX_OUTPUT)
+    let mut s = String::from_utf8_lossy(&out.lock().unwrap()).to_string();
+    let err = String::from_utf8_lossy(&err.lock().unwrap()).to_string();
+    if !err.trim().is_empty() {
+        if !s.is_empty() && !s.ends_with('\n') {
+            s.push('\n');
         }
-        Err(e) => format!("Não consegui rodar o comando: {e}"),
+        s.push_str(&err);
+    }
+    let s = clip(s.trim_end(), MAX_OUTPUT);
+    if !why.is_empty() {
+        format!("{s}\n[{why}]")
+    } else if code != 0 {
+        format!("{s}\n[código de saída {code}]")
+    } else {
+        s
     }
 }
 
@@ -197,11 +291,26 @@ impl Drop for Kernel {
     }
 }
 
-/// Grava um arquivo do agente ("caminho\nconteudo") dentro da pasta de trabalho.
-/// Caminho fora da pasta (absoluto ou com ..) e recusado.
-pub fn write_file(dir: &Path, spec: &str) -> String {
+/// O caminho a partir da pasta de trabalho, quando a IA escreve o caminho
+/// completo de um arquivo que fica dentro dela.
+fn inside(dir: &Path, path: &str) -> Option<String> {
+    let base = dir.display().to_string().replace('\\', "/");
+    let base = base.trim_start_matches("//?/").trim_end_matches('/');
+    let head = path.get(..base.len())?;
+    let same = if cfg!(windows) {
+        head.to_lowercase() == base.to_lowercase()
+    } else {
+        head == base
+    };
+    let rest = path[base.len()..].strip_prefix('/')?;
+    same.then(|| rest.to_string())
+}
+
+/// Separa "caminho\nconteudo". Caminho que saia da pasta de trabalho e recusado.
+fn target<'a>(dir: &Path, spec: &'a str) -> Result<(String, std::path::PathBuf, &'a str), String> {
     let (rel, content) = spec.split_once('\n').unwrap_or((spec, ""));
     let rel = rel.trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
     let p = Path::new(&rel);
     let escapes = p.is_absolute()
         || rel.contains(':')
@@ -213,9 +322,60 @@ pub fn write_file(dir: &Path, spec: &str) -> String {
             )
         });
     if rel.is_empty() || escapes {
-        return format!("Não gravei {rel}: o arquivo precisa ficar dentro da pasta de trabalho (caminho relativo, sem ..).");
+        return Err(format!("Não gravei {rel}: o arquivo precisa ficar dentro da pasta de trabalho (caminho relativo, sem ..)."));
     }
     let path = dir.join(&rel);
+    Ok((rel, path, content))
+}
+
+/// Acrescenta no fim de um arquivo, sem mexer no que ja tem.
+pub fn append_file(dir: &Path, spec: &str) -> String {
+    let (rel, path, content) = match target(dir, spec) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    if !path.exists() {
+        return write_file(dir, spec);
+    }
+    let old = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return format!("Não consegui ler {rel}: {e}"),
+    };
+    // segue o fim de linha do arquivo (o Bloco de Notas usa CRLF)
+    let nl = if old.windows(2).any(|w| w == b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut add = String::new();
+    if !old.is_empty() && !old.ends_with(b"\n") {
+        add.push_str(nl);
+    }
+    // um titulo de Markdown precisa de uma linha em branco antes
+    let gap = old.ends_with(b"\n\n") || old.ends_with(b"\r\n\r\n") || old.is_empty();
+    if content.starts_with('#') && rel.to_lowercase().ends_with(".md") && !gap {
+        add.push_str(nl);
+    }
+    for l in content.lines() {
+        add.push_str(l);
+        add.push_str(nl);
+    }
+    let r = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, add.as_bytes()));
+    match r {
+        Ok(()) => format!("Acrescentei no fim de {rel}. O resto não mudou."),
+        Err(e) => format!("Não consegui gravar {rel}: {e}"),
+    }
+}
+
+/// Grava um arquivo do agente ("caminho\nconteudo") dentro da pasta de trabalho.
+pub fn write_file(dir: &Path, spec: &str) -> String {
+    let (rel, path, content) = match target(dir, spec) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return format!("Não consegui criar a pasta de {rel}: {e}");
@@ -239,9 +399,146 @@ pub fn write_file(dir: &Path, spec: &str) -> String {
     }
 }
 
+/// A marca de um arquivo recusado, para reconhecer se ele vier igual.
+pub fn refused_mark(spec: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    spec.trim_end().hash(&mut h);
+    format!("recusado {:x}\n", h.finish())
+}
+
+/// O texto novo mantem pelo menos metade das linhas do antigo: e uma mudanca
+/// no arquivo de verdade, e nao um conteudo inventado.
+fn keeps(old: &[u8], new: &str) -> bool {
+    let old = String::from_utf8_lossy(old);
+    // chaves e colchetes sozinhos aparecem em qualquer arquivo
+    let real = |l: &&str| l.chars().any(char::is_alphanumeric);
+    let new: std::collections::HashSet<&str> = new.lines().map(str::trim).collect();
+    let lines: Vec<&str> = old.lines().map(str::trim).filter(real).collect();
+    let kept = lines.iter().filter(|l| new.contains(*l)).count();
+    !lines.is_empty() && kept * 2 >= lines.len()
+}
+
+/// Protege os arquivos da pessoa: a IA so reescreve um que ja viu nesta
+/// conversa (`seen`). Senao, recebe o conteudo em vez de gravar por cima.
+pub fn unread(dir: &Path, spec: &str, seen: &str) -> Option<String> {
+    let rel = spec.lines().next().unwrap_or("").trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
+    let path = dir.join(&rel);
+    let name = path.file_name()?.to_str()?;
+    let old = std::fs::read(&path).ok()?;
+    // na terceira vez passa: a IA viu o conteudo duas vezes e insiste
+    let refused = seen.matches(&refused_mark(spec)).count();
+    let again = refused == 1;
+    let body = spec.split_once('\n').map_or("", |x| x.1);
+    if old.is_empty() || refused > 1 || (seen.contains(name) && !again) || keeps(&old, body) {
+        return None;
+    }
+    let why = if again {
+        "o que você mandou é igual ao que já foi recusado e não parte do conteúdo de verdade"
+    } else {
+        "ele já existe e você ainda não tinha lido"
+    };
+    let old = String::from_utf8_lossy(&old);
+    Some(format!(
+        "Não mudei {rel}: {why}. Nada foi gravado. O conteúdo dele é:\n\n{}\n\nSó mude este arquivo se o pedido do usuário mandar. O bloco `arquivo` troca o arquivo inteiro: se for reescrever, mande tudo o que deve continuar nele. Para só acrescentar no fim, use o bloco `acrescentar {rel}`.",
+        clip(old.trim_end(), 8_000)
+    ))
+}
+
+/// Uma pesquisa que cita um arquivo da pasta que a IA ainda nao leu: a
+/// resposta esta no arquivo, e o assunto dele nao precisa ir para a internet.
+pub fn local_search(dir: &Path, query: &str, seen: &str) -> Option<String> {
+    let f = query
+        .split(|c: char| c.is_whitespace() || "\"'`,;()".contains(c))
+        .map(|w| w.trim_end_matches(['.', '?', '!', ':']))
+        .find(|w| w.contains('.') && !seen.contains(w) && dir.join(w).is_file())?;
+    Some(format!("Não pesquisei: {f} é um arquivo desta pasta, não da internet. Leia ele antes:\n```run\ncat \"{f}\"\n```"))
+}
+
+/// Acrescentar nao apaga nada: basta a IA confirmar depois de ver o arquivo.
+pub fn unread_append(dir: &Path, spec: &str, seen: &str) -> Option<String> {
+    let rel = spec.lines().next().unwrap_or("").trim().replace('\\', "/");
+    let rel = inside(dir, &rel).unwrap_or(rel);
+    let path = dir.join(&rel);
+    let name = path.file_name()?.to_str()?;
+    let old = std::fs::read(&path).ok()?;
+    if old.is_empty() || seen.contains(name) {
+        return None;
+    }
+    let old = String::from_utf8_lossy(&old);
+    Some(format!(
+        "Ainda não acrescentei em {rel}, porque você não tinha lido o arquivo. O conteúdo dele é:\n\n{}\n\nSe o usuário pediu para mudar este arquivo, mande o mesmo bloco de novo. Se não pediu, deixe o arquivo como está e siga com o pedido.",
+        clip(old.trim_end(), 8_000)
+    ))
+}
+
+/// Se a IA pediu um arquivo do PC como se fosse uma pagina, diz como ler.
+pub fn not_a_page(dir: &Path, url: &str) -> Option<String> {
+    let u = url.trim().lines().next().unwrap_or("").trim();
+    let u = u.strip_prefix("/file ").unwrap_or(u);
+    let u = u.strip_prefix("file://").unwrap_or(u).trim();
+    let local = u.starts_with(['/', '.', '~', '\\'])
+        || u.get(1..3).is_some_and(|x| x == ":\\" || x == ":/")
+        || (!u.is_empty() && !u.contains("://") && dir.join(u).exists());
+    // caminho errado de um arquivo que esta na pasta: mostra o nome certo
+    let name = u.rsplit(['/', '\\']).next().unwrap_or(u);
+    let u = if !dir.join(u).exists() && dir.join(name).is_file() {
+        name
+    } else {
+        u
+    };
+    local.then(|| {
+        format!("Isto é um arquivo deste PC, não uma página da internet. Para ler, escreva:\n```run\ncat \"{u}\"\n```\nNa pasta de trabalho tem: {}", listing(dir))
+    })
+}
+
+/// A saida diz que um arquivo nao existe (sh, Python, Node e PowerShell).
+pub fn missing_file(out: &str) -> bool {
+    [
+        "No such file",
+        "Cannot find module",
+        "PathNotFound",
+        "FileNotFoundError",
+        "cannot access",
+    ]
+    .iter()
+    .any(|s| out.contains(s))
+}
+
+/// Os nomes da pasta, para a IA nao precisar adivinhar.
+pub fn listing(dir: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            let d = e.file_type().is_ok_and(|t| t.is_dir());
+            if d {
+                n + "/"
+            } else {
+                n
+            }
+        })
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    let more = names.len().saturating_sub(40);
+    names.truncate(40);
+    if names.is_empty() {
+        return "nada (está vazia)".into();
+    }
+    let mut s = names.join(", ");
+    if more > 0 {
+        s.push_str(&format!(" e mais {more}"));
+    }
+    s
+}
+
 /// Downloads a page and turns it into readable text: (title, text).
 pub fn read_page(url: &str) -> Result<(String, String), String> {
-    let resp = ureq::AgentBuilder::new()
+    let resp = crate::net::web()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .get(url)
@@ -462,7 +759,7 @@ pub fn parse_search(html: &str) -> Vec<(String, String, String)> {
 pub fn web_search(query: &str) -> String {
     let q = query.trim().lines().next().unwrap_or("").trim();
     let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(q));
-    let html = match ureq::AgentBuilder::new()
+    let html = match crate::net::web()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .get(&url)
@@ -487,6 +784,69 @@ pub fn web_search(query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pesquisa e abre uma pagina de verdade: OPEN_LLMS_BUSCA="o que procurar"
+    #[test]
+    #[ignore]
+    fn busca_de_verdade() {
+        if let Ok(q) = std::env::var("OPEN_LLMS_BUSCA") {
+            eprintln!("{}", web_search(&q));
+        }
+        if let Ok(u) = std::env::var("OPEN_LLMS_PAGINA") {
+            match read_page(&u) {
+                Ok((t, x)) => eprintln!("{t}\n{}", clip(&x, 600)),
+                Err(e) => eprintln!("erro: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn nao_reescreve_um_arquivo_que_a_ia_nao_leu() {
+        let d = std::env::temp_dir().join(format!("open-llms-visto-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("nomes.txt"), "Zeca\nAna\n").unwrap();
+        let spec = "nomes.txt\ninventado";
+        assert!(unread(&d, spec, "").unwrap().contains("Zeca\nAna"));
+        let full = format!("{}\ninventado", d.join("nomes.txt").display());
+        assert!(unread(&d, &full, "").is_some());
+        assert!(unread(&d, spec, "$ cat nomes.txt\n").is_none());
+        assert!(unread(&d, "novo.txt\nx", "").is_none());
+        assert!(
+            unread(&d, "nomes.txt\nZeca\nBia", "").is_none(),
+            "partiu do conteúdo real"
+        );
+        assert!(unread_append(&d, spec, "").unwrap().contains("Zeca"));
+        assert!(unread_append(&d, spec, "[arquivo nomes.txt]\n").is_none());
+
+        assert!(local_search(&d, "ordem dos nomes.txt?", "")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
+        assert!(local_search(&d, "nomes.txt", "$ cat nomes.txt").is_none());
+        assert!(local_search(&d, "preço do dólar. hoje", "").is_none());
+
+        assert!(append_file(&d, "nomes.txt\nBia").contains("Acrescentei"));
+        let now = std::fs::read_to_string(d.join("nomes.txt")).unwrap();
+        assert_eq!(now, "Zeca\nAna\nBia\n");
+        std::fs::write(d.join("a.md"), "x\r\ny").unwrap();
+        append_file(&d, "a.md\n## Fim\nz");
+        let now = std::fs::read_to_string(d.join("a.md")).unwrap();
+        assert_eq!(now, "x\r\ny\r\n\r\n## Fim\r\nz\r\n");
+        assert!(append_file(&d, "../fora.txt\nx").contains("Não gravei"));
+
+        assert!(not_a_page(&d, "nomes.txt")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
+        assert!(not_a_page(&d, "/file /tmp/x.py")
+            .unwrap()
+            .contains("cat \"/tmp/x.py\""));
+        assert!(not_a_page(&d, "/errado/nomes.txt")
+            .unwrap()
+            .contains("cat \"nomes.txt\""));
+        assert!(not_a_page(&d, "C:\\a\\b.txt").is_some());
+        assert!(not_a_page(&d, "exemplo.com/a").is_none());
+        assert!(not_a_page(&d, "https://exemplo.com").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn le_resultados_da_busca() {
@@ -541,6 +901,34 @@ mod tests {
         assert!(k.alive());
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn comando_tem_hora_para_acabar() {
+        let dir = std::env::temp_dir();
+        let (no, yes) = (AtomicBool::new(false), AtomicBool::new(true));
+        let t = Instant::now();
+        // o sleep e filho do sh: tem que morrer junto
+        let r = run_until(
+            "echo antes; sleep 47.31; echo depois",
+            &dir,
+            Duration::from_millis(300),
+            &no,
+        );
+        assert!(r.contains("antes") && r.contains("tempo limite"), "{r}");
+        assert!(!r.contains("depois"), "{r}");
+        let left = run_command("pgrep -f '[s]leep 47.31'", &dir);
+        assert!(left.contains("código de saída 1"), "ficou rodando: {left}");
+        let r = run_until("sleep 30", &dir, CMD_LIMIT, &yes);
+        assert!(r.contains("parado por você"), "{r}");
+        // um servidor deixado em segundo plano nao prende o agente
+        let r = run_until("sleep 5 & echo pronto", &dir, CMD_LIMIT, &no);
+        assert_eq!(r, "pronto");
+        // sem quebra de memoria nem travar com muita saida
+        let r = run_until("yes | head -c 3000000; exit 3", &dir, CMD_LIMIT, &no);
+        assert!(r.contains("saída cortada") && r.contains("saída 3"));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
     #[cfg(windows)]
     #[test]
     fn roda_no_powershell() {
@@ -588,6 +976,17 @@ mod tests {
             "print(\"olá\")\n"
         );
         assert!(write_file(&dir, "sub/ola.py\nx = 1").starts_with("Reescrevi"));
+        // o caminho completo tambem vale, se for dentro da pasta
+        let full = format!("{}/sub/b.txt", dir.display());
+        assert_eq!(
+            write_file(&dir, &format!("{full}\nx")),
+            "Criei sub/b.txt (1 linha)."
+        );
+        assert!(dir.join("sub/b.txt").is_file());
+        for bad in ["/../fora.txt", "-outra/fora.txt", ""] {
+            let r = write_file(&dir, &format!("{}{bad}\nx", dir.display()));
+            assert!(r.starts_with("Não gravei"), "{bad}: {r}");
+        }
         assert!(write_file(&dir, "../fora.txt\nx").starts_with("Não gravei"));
         assert!(write_file(&dir, "C:/fora.txt\nx").starts_with("Não gravei"));
         assert!(write_file(&dir, "/etc/fora\nx").starts_with("Não gravei"));

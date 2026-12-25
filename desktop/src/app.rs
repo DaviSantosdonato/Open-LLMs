@@ -1,15 +1,20 @@
 //! A janela: barra de titulo, menu lateral, a tela de nova sessao, as sessoes e o chat do agente.
-use crate::agent::{agent_system, chat_history, reply_commands, run_step, tool_report};
+use crate::agent::{
+    agent_system, chat_history, drop_images, reply_commands, run_step, seen_files, think_tokens,
+    tool_message, unfinished,
+};
+use crate::attach::{self, Read};
 use crate::engine::{self, CatModel, EngineEvent};
-use crate::llm::{self, ChatRequest, LlmEvent};
+use crate::llm::{self, ChatMsg, ChatRequest, LlmEvent};
 use crate::model::*;
 use crate::theme::{self, body, ic, icon_font, mono, strong, Palette};
 use crate::tools;
-use crate::{account, mcp, plugins, skills, update};
+use crate::{account, images, mcp, plugins, skills, update};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Rect, Response,
     Sense, Stroke, StrokeKind, UiBuilder,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +61,10 @@ pub enum Bg {
         url: String,
         result: Result<(String, String), String>,
     },
+    /// Criar imagem, nesta sessao.
+    Draw(u64, crate::draw::DrawEv),
+    /// Ler em voz alta; o numero diz de qual leitura e.
+    Voice(u64, crate::voice::VoiceEv),
     Engine(EngineEvent),
     Catalog(Result<(Vec<CatModel>, engine::Status), String>),
     Mcp {
@@ -68,6 +77,9 @@ pub enum Bg {
         result: Result<Option<String>, String>,
     },
     PluginInstalled(Result<String, String>),
+    Bring(crate::bring::BringEv),
+    Read(PathBuf, crate::attach::ReadEv),
+    Docs(Result<crate::docs::Library, String>),
     McpLogin {
         name: String,
         result: Result<(), String>,
@@ -122,6 +134,7 @@ pub enum Section {
     Account,
     Appearance,
     LocalServer,
+    Docs,
     Agents,
     Shortcuts,
     Cleanup,
@@ -136,6 +149,7 @@ pub struct TermState {
     pub input: String,
     pub cwd: PathBuf,
     pub running: bool,
+    pub stop: Arc<AtomicBool>,
     pub history: Vec<String>,
     pub hist_pos: usize,
 }
@@ -165,6 +179,8 @@ enum Act {
     RunAll(usize),
     Copy(String),
     Save(String),
+    Speak(usize, String),
+    SaveImage(String),
     Retry,
 }
 
@@ -426,10 +442,19 @@ pub struct App {
     pub draft: String,
     pub drafts: HashMap<u64, String>,
     pub attachments: Vec<PathBuf>,
+    pub reads: HashMap<PathBuf, crate::attach::Read>,
+    pub speaking: Option<crate::voice::Speaking>,
+    pub voice_id: u64,
+    /// Miniaturas das imagens da conversa (None: o arquivo sumiu).
+    thumbs: RefCell<HashMap<String, Option<egui::TextureHandle>>>,
     pub tx: Sender<Bg>,
     rx: Receiver<Bg>,
     pub streams: HashMap<u64, Arc<AtomicBool>>,
     pub queued: HashMap<u64, Vec<String>>,
+    /// Para parar os comandos do agente que estao rodando em cada sessao.
+    pub cmd_stop: HashMap<u64, Arc<AtomicBool>>,
+    pub bring: crate::bring::Bring,
+    pub docs: crate::docs::Docs,
     steps: HashMap<u64, u32>,
     compacting: HashSet<u64>,
     pub terms: HashMap<u64, TermState>,
@@ -530,11 +555,19 @@ impl App {
             sidebar_narrow_open: false,
             draft: String::new(),
             drafts: HashMap::new(),
-            attachments: Vec::new(),
+            // --anexar: arquivo que vai junto com o --enviar (testes)
+            reads: HashMap::new(),
+            speaking: None,
+            voice_id: 0,
+            attachments: arg("--anexar").map(PathBuf::from).into_iter().collect(),
+            thumbs: Default::default(),
             tx,
             rx,
             streams: HashMap::new(),
             queued: HashMap::new(),
+            cmd_stop: HashMap::new(),
+            bring: Default::default(),
+            docs: Default::default(),
             steps: HashMap::new(),
             compacting: HashSet::new(),
             terms: HashMap::new(),
@@ -605,6 +638,7 @@ impl App {
                     "atalhos" => Section::Shortcuts,
                     "limpeza" => Section::Cleanup,
                     "agente" => Section::Agents,
+                    "documentos" => Section::Docs,
                     "sobre" => Section::About,
                     "mcp" => Section::Mcp,
                     "skills" => Section::Skills,
@@ -817,7 +851,7 @@ impl App {
         }
         let sk = self.session_skills(sid);
         if !sk.is_empty() {
-            out.push_str("\n\nVocê tem skills: instruções prontas para certas tarefas. Quando uma servir para o pedido, leia ela antes de começar, com um bloco cuja linguagem é `skill`, assim:\n```skill\nnome-da-skill\n```\nSkills disponíveis:");
+            out.push_str("\n\nVocê tem skills: instruções prontas para certas tarefas. Só leia uma se a descrição dela tratar do que foi pedido; se nenhuma tratar, que é o mais comum, atenda o pedido direto. Para ler, use um bloco cuja linguagem é `skill`, assim:\n```skill\nnome-da-skill\n```\nSkills disponíveis:");
             for s in sk.iter().take(60) {
                 let d: String = s.description.chars().take(200).collect();
                 out.push_str(&format!("\n- {}: {}", s.name, d.replace('\n', " ")));
@@ -977,7 +1011,22 @@ impl App {
         if let Some(c) = self.streams.remove(&sid) {
             c.store(true, Ordering::Relaxed);
         }
+        let gone: Vec<String> = self
+            .st
+            .session(sid)
+            .map(|s| s.messages.iter().flat_map(|m| m.images.clone()).collect())
+            .unwrap_or_default();
         self.st.sessions.retain(|s| s.id != sid);
+        // as imagens vao junto, menos as que outra sessao tambem usa
+        for i in gone {
+            let used = |s: &Session| s.messages.iter().any(|m| m.images.contains(&i));
+            if !self.st.sessions.iter().any(used) {
+                images::remove(&i);
+                let mut t = self.thumbs.borrow_mut();
+                t.remove(&i);
+                t.remove(&format!("{i}#inteira"));
+            }
+        }
         self.kernels.remove(&sid);
         self.terms.remove(&sid);
         self.files.remove(&sid);
@@ -987,7 +1036,48 @@ impl App {
         self.dirty = true;
     }
 
+    /// A IA escolhida entende imagens? (Fora do catalogo, quem responde e o motor.)
+    fn sees(&self) -> bool {
+        self.catalog
+            .iter()
+            .find(|m| m.id == self.st.model)
+            .is_none_or(|m| m.visao)
+    }
+
+    /// Por que os anexos nao podem ir agora ("" se podem).
+    fn attachment_problem(&self) -> String {
+        if self.st.mode == AgentMode::Draw && !self.attachments.is_empty() {
+            return "Criar imagem ainda não usa anexos: descreva em palavras".into();
+        }
+        if let Some(e) = self.unreadable() {
+            return e;
+        }
+        let n = self
+            .attachments
+            .iter()
+            .filter(|a| images::is_image(a))
+            .count();
+        if n > images::MAX {
+            format!("São no máximo {} imagens por mensagem", images::MAX)
+        } else if n > 0 && !self.sees() {
+            format!(
+                "{} não vê imagens: escolha uma IA com “vê imagens”",
+                self.model_label()
+            )
+        } else {
+            String::new()
+        }
+    }
+
     fn submit(&mut self, sid: Option<u64>) {
+        let mut problem = self.attachment_problem();
+        if let Some(r) = self.reading() {
+            problem = r;
+        }
+        if !problem.is_empty() {
+            self.notify(problem); // o texto e os anexos continuam na caixa
+            return;
+        }
         let text = match sid {
             Some(id) => self.drafts.remove(&id).unwrap_or_default(),
             None => std::mem::take(&mut self.draft),
@@ -1050,29 +1140,36 @@ impl App {
             }
         }
         let mut shown = text.clone();
+        let mut pics = Vec::new();
         for a in std::mem::take(&mut self.attachments) {
-            let body = std::fs::read_to_string(&a);
-            if body.is_err() {
-                let name = a
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.notify(&format!("Não anexei {name}: só arquivos de texto (UTF-8)"));
+            let name = attach::name(&a);
+            if images::is_image(&a) {
+                match images::store(&a) {
+                    Ok(i) => {
+                        pics.push(i);
+                        shown.push_str(&format!("\n📎 {name}"));
+                    }
+                    Err(e) => self.notify(format!("Não anexei {name}: {e}")),
+                }
+                continue;
             }
-            if let Ok(body) = body {
-                context.push_str(&format!(
-                    "\n\n<attachment name=\"{}\">\n{}\n</attachment>",
-                    a.display(),
-                    tools::clip(&body, 50_000)
-                ));
-                shown.push_str(&format!(
-                    "\n📎 {}",
-                    a.file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default()
-                ));
+            match self.reads.remove(&a) {
+                Some(Read::Doc(t)) => {
+                    context.push_str(&format!(
+                        "\n\n<attachment name=\"{}\">\n{}\n</attachment>",
+                        a.display(),
+                        tools::clip(&t, attach::CLIP)
+                    ));
+                    shown.push_str(&format!("\n📎 {name}"));
+                }
+                // o que a pessoa falou aparece na conversa, para ela conferir
+                Some(Read::Audio(t)) => {
+                    shown.push_str(&format!("\n📎 {name}\n“{t}”"));
+                }
+                _ => self.notify(format!("Não anexei {name}: não consegui ler")),
             }
         }
+        let shown = shown.trim_start().to_string();
         let mode = self.st.mode;
         if let Some(s) = self.st.session_mut(sid) {
             if s.messages.iter().all(|m| m.role != Role::User)
@@ -1084,6 +1181,7 @@ impl App {
             let mut m = Message::new(Role::User, shown);
             m.mode = mode;
             m.context = context;
+            m.images = pics;
             s.messages.push(m);
             s.updated = now_ts();
         }
@@ -1100,6 +1198,14 @@ impl App {
                     .iter()
                     .any(|c| matches!(c.status, CmdStatus::Waiting | CmdStatus::Running))
             })
+            .unwrap_or(false)
+    }
+
+    fn running_command(&self, sid: u64) -> bool {
+        self.st
+            .session(sid)
+            .and_then(|s| s.messages.last())
+            .map(|m| m.commands.iter().any(|c| c.status == CmdStatus::Running))
             .unwrap_or(false)
     }
 
@@ -1127,11 +1233,16 @@ impl App {
             AgentMode::Plan => &pr.plan,
             AgentMode::Ask => &pr.ask,
             AgentMode::Debug => &pr.debug,
+            AgentMode::Draw => &pr.ask, // so para resumir a conversa
         };
         agent_system(base, &self.ext_prompt(sid), &self.session_dir(sid))
     }
 
     pub fn start_llm(&mut self, sid: u64, extra: Option<String>) {
+        let draw = self.st.mode == AgentMode::Draw && extra.is_none();
+        if draw && self.engine.ready {
+            return self.start_draw(sid);
+        }
         let mut api_key = String::new();
         let cloud = self
             .st
@@ -1195,9 +1306,33 @@ impl App {
             if !self.st.memory_auto {
                 ol.insert("memoria_auto".into(), false.into());
             }
-            if !ol.is_empty() {
-                extra_body = Some(serde_json::json!({ "open_llms": ol }));
+            let msgs = self
+                .st
+                .session(sid)
+                .map(|s| s.messages.as_slice())
+                .unwrap_or_default();
+            let think = think_tokens(self.st.think, self.st.mode, msgs);
+            ol.insert("pensar".into(), think.into());
+            // so as perguntas da pessoa consultam os documentos, nao os
+            // resultados que o agente recebe
+            let asked = self
+                .st
+                .session(sid)
+                .and_then(|s| s.messages.last())
+                .map(|m| m.role == Role::User)
+                .unwrap_or(false);
+            if self.docs_on() && asked && extra.is_none() {
+                ol.insert("documentos".into(), serde_json::json!(["*"]));
+                // com a resposta nos trechos, pensar muito so demora
+                if self.st.think == Think::Short && think != 0 {
+                    ol.insert("pensar".into(), 128.into());
+                }
             }
+            let mut body = serde_json::json!({ "open_llms": ol });
+            if self.st.mode.runs_commands() {
+                body["temperature"] = crate::agent::TEMPERATURE.into();
+            }
+            extra_body = Some(body);
         }
         let mode = self.st.mode;
         let system = self.system_prompt(sid, mode);
@@ -1207,13 +1342,14 @@ impl App {
         let mut msgs = chat_history(&s.messages[s.context_start.min(s.messages.len())..]);
         if let Some(x) = extra {
             match msgs.last_mut() {
-                Some(last) if last.0 == "user" => {
-                    last.1.push_str("\n\n");
-                    last.1.push_str(&x);
+                Some(last) if last.role == "user" => {
+                    last.text.push_str("\n\n");
+                    last.text.push_str(&x);
                 }
-                _ => msgs.push(("user".into(), x)),
+                _ => msgs.push(ChatMsg::new("user", x)),
             }
         }
+        let blind = !self.sees() && drop_images(&mut msgs);
         if msgs.is_empty() {
             return;
         }
@@ -1226,6 +1362,11 @@ impl App {
             api_key,
         };
         let label = self.model_label();
+        if blind {
+            self.notify(format!(
+                "{label} não vê imagens: vai só o texto da conversa"
+            ));
+        }
         if let Some(s) = self.st.session_mut(sid) {
             let mut m = Message::new(Role::Assistant, "");
             m.model = label;
@@ -1259,6 +1400,9 @@ impl App {
     }
 
     pub fn stop(&mut self, sid: u64) {
+        if let Some(c) = self.cmd_stop.remove(&sid) {
+            c.store(true, Ordering::Relaxed);
+        }
         if let Some(c) = self.streams.get(&sid) {
             c.store(true, Ordering::Relaxed);
         }
@@ -1312,11 +1456,22 @@ impl App {
         if let Some(idx) = run_now {
             self.run_commands(sid, idx, None);
         } else if !self.has_open_commands(sid) {
+            let mode = self.st.mode;
+            let nudge = self
+                .st
+                .session(sid)
+                // parada pela pessoa: nao cobra nada
+                .filter(|s| s.messages.last().is_some_and(|m| !m.followed_up))
+                .and_then(|s| unfinished(mode, &s.messages));
+            if let (Some(n), Some(s)) = (nudge, self.st.session_mut(sid)) {
+                s.messages.push(n);
+                return self.start_llm(sid, None);
+            }
             self.next_queued(sid);
         }
     }
 
-    fn next_queued(&mut self, sid: u64) {
+    pub fn next_queued(&mut self, sid: u64) {
         if let Some(q) = self.queued.get_mut(&sid) {
             if !q.is_empty() {
                 let t = q.remove(0);
@@ -1338,6 +1493,7 @@ impl App {
                 }
             }
         }
+        let stop = self.cmd_stop.entry(sid).or_default().clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let reg = self.mcp.clone();
@@ -1357,13 +1513,31 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let seen = self
+            .st
+            .session(sid)
+            .map(|s| seen_files(&s.messages[s.context_start.min(s.messages.len())..]))
+            .unwrap_or_default();
         std::thread::spawn(move || {
             for (i, kind, cmd) in todo {
+                if stop.load(Ordering::Relaxed) {
+                    let out = "[parado por você]".to_string();
+                    let _ = tx.send(Bg::Cmd {
+                        sid,
+                        msg,
+                        cmd: i,
+                        out,
+                    });
+                    continue;
+                }
                 let tx2 = tx.clone();
                 // uma falha inesperada vira texto de erro, para o agente nunca ficar parado
                 let run = std::panic::AssertUnwindSafe(|| {
                     match kind.as_str() {
                         "web" => {
+                            if let Some(why) = tools::not_a_page(&dir, &cmd) {
+                                return why;
+                            }
                             // a pagina tambem aparece no painel Navegador da sessao
                             let url = tools::normalize_url(&cmd);
                             let page = tools::read_page(&url);
@@ -1382,7 +1556,7 @@ impl App {
                             });
                             out
                         }
-                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read),
+                        _ => run_step(&kind, &cmd, &dir, &reg, &sk, &read, &seen, &stop),
                     }
                 });
                 let out = std::panic::catch_unwind(run)
@@ -1409,13 +1583,14 @@ impl App {
                     .any(|c| matches!(c.status, CmdStatus::Waiting | CmdStatus::Running));
                 if !open && !m.followed_up && !m.commands.is_empty() {
                     m.followed_up = true;
-                    report = Some(tool_report(&m.commands));
+                    report = Some(m.commands.clone());
                 }
             }
         }
         if let Some(r) = report {
             if let Some(s) = self.st.session_mut(sid) {
-                s.messages.push(Message::new(Role::Tool, r));
+                let m = tool_message(&r, &s.messages);
+                s.messages.push(m);
             }
             let n = self.steps.entry(sid).or_insert(0);
             *n += 1;
@@ -1438,6 +1613,11 @@ impl App {
                 Bg::Steer(r) => self.steer_result(r),
                 Bg::Coach(ev) => self.coach_event(ev),
                 Bg::Account(turn, t) => self.account_told(turn, t),
+                Bg::Bring(ev) => self.bring_event(ev),
+                Bg::Read(path, ev) => self.read_event(path, ev),
+                Bg::Voice(id, ev) => self.voice_event(id, ev),
+                Bg::Draw(sid, ev) => self.draw_event(sid, ev),
+                Bg::Docs(r) => self.docs_event(r),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
                     LlmEvent::Delta(t) => {
@@ -1487,6 +1667,13 @@ impl App {
                             }
                         }
                         self.finish_reply(sid);
+                    }
+                    LlmEvent::Sources(list) => {
+                        if let Some(m) =
+                            self.st.session_mut(sid).and_then(|s| s.messages.last_mut())
+                        {
+                            m.sources = list;
+                        }
                     }
                     LlmEvent::Error(e) => {
                         self.live.remove(&sid);
@@ -1553,6 +1740,13 @@ impl App {
                     self.engine.ready = true;
                     self.catalog_note = "Buscando as IAs…".into();
                     self.load_catalog();
+                    self.load_docs();
+                    // --procurar: ja busca no Hugging Face (para as fotos de teste)
+                    let args: Vec<String> = std::env::args().collect();
+                    if let Some(i) = args.iter().position(|a| a == "--procurar") {
+                        self.bring.q = args.get(i + 1).cloned().unwrap_or_default();
+                        self.bring_search();
+                    }
                 }
                 Bg::Engine(EngineEvent::Stopped(why)) => {
                     self.engine.ready = false;
@@ -2099,10 +2293,11 @@ impl App {
                                 p.accent,
                             );
                         }
-                        ui.painter().text(
+                        theme::line(
+                            ui,
                             pos2(rect.left() + 50.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            truncate(title, 25),
+                            r.right() - 12.0 - (rect.left() + 50.0),
+                            title,
                             body(14.0),
                             p.text,
                         );
@@ -2480,6 +2675,7 @@ impl App {
             AgentMode::Plan => (ic::PLAN, p.high),
             AgentMode::Ask => (ic::ASK, p.ok),
             AgentMode::Debug => (ic::DEBUG, p.danger),
+            AgentMode::Draw => (ic::IMAGE, p.primary_ink),
         }
     }
 
@@ -2518,7 +2714,10 @@ impl App {
                 self.st.mode = self.st.mode.next();
             }
         }
-        let streaming = sid.map(|s| self.streams.contains_key(&s)).unwrap_or(false);
+        // enquanto o agente roda um comando, o botao tambem e de parar
+        let streaming = sid
+            .map(|s| self.streams.contains_key(&s) || self.running_command(s))
+            .unwrap_or(false);
         let text_rect = Rect::from_min_max(
             pos2(rect.left() + 4.0, rect.top() + 6.0),
             pos2(rect.right() - 4.0, rect.bottom() - 52.0),
@@ -2531,15 +2730,18 @@ impl App {
             let te = egui::TextEdit::multiline(buf)
                 .id(edit_id)
                 .hint_text(
-                    egui::RichText::new(
-                        "Escreva uma mensagem, @ para citar arquivos ou / para comandos…",
-                    )
+                    egui::RichText::new(if self.st.mode == AgentMode::Draw {
+                        "Descreva a imagem que você quer…"
+                    } else {
+                        "Escreva uma mensagem, @ para citar arquivos ou / para comandos…"
+                    })
                     .color(p.muted),
                 )
                 .font(body(15.0))
                 .frame(false)
                 .margin(Margin::symmetric(10, 8))
                 .desired_width(text_rect.width())
+                .desired_rows(1) // o padrao (4) passa da caixa e mostra a barra
                 .text_color(p.text_strong);
             let mut child = ui.new_child(UiBuilder::new().max_rect(text_rect));
             egui::ScrollArea::vertical()
@@ -2565,13 +2767,20 @@ impl App {
                         .unwrap_or_default()
                 })
                 .collect();
-            let line = format!("📎 {}   (click × to clear)", names.join(", "));
+            let problem = self.attachment_problem();
+            let (line, col) = if let Some(r) = self.reading() {
+                (format!("📎 {r}"), p.primary_ink)
+            } else if problem.is_empty() {
+                (format!("📎 {}", names.join(", ")), p.muted)
+            } else {
+                (format!("⚠ {problem}"), p.warn_ink)
+            };
             let r = ui.painter().text(
                 pos2(rect.left() + 16.0, cy - 30.0),
                 Align2::LEFT_CENTER,
                 truncate(&line, 90),
                 body(12.5),
-                p.muted,
+                col,
             );
             let x = Rect::from_center_size(pos2(r.right() + 14.0, r.center().y), vec2(18.0, 18.0));
             if ui
@@ -2662,6 +2871,7 @@ impl App {
                                 AgentMode::Plan => "Propõe um plano sem mexer em nada",
                                 AgentMode::Ask => "Responde perguntas",
                                 AgentMode::Debug => "Acha e corrige a causa de um problema",
+                                AgentMode::Draw => "Desenha o que você descrever",
                             };
                             if menu_item(
                                 ui,
@@ -2700,6 +2910,28 @@ impl App {
                         self.model_menu(ui, p);
                     },
                 );
+                if !self.docs.lib.data.is_empty() && self.st.model_provider == engine::PROVIDER {
+                    let on = self.st.use_docs;
+                    let mut dst = ChipStyle::flat(p);
+                    dst.text = if on { p.primary_ink } else { p.text3 };
+                    dst.icon = dst.text;
+                    dst.chevron = false; // liga e desliga, nao abre menu
+                                         // na janela estreita fica so o icone, para nao cobrir a aprovacao
+                    let label = match (rect.width() < 760.0, on) {
+                        (true, _) => "",
+                        (_, true) => "Documentos",
+                        _ => "Sem documentos",
+                    };
+                    let r = chip(ui, None, Some(ic::DOC), label, &dst).on_hover_text(if on {
+                        "A IA consulta a sua biblioteca. Clique para desligar."
+                    } else {
+                        "Clique para a IA consultar a sua biblioteca."
+                    });
+                    if r.clicked() {
+                        self.st.use_docs = !on;
+                        self.dirty = true;
+                    }
+                }
             },
         );
         // Right side: approval + send.
@@ -2854,6 +3086,14 @@ impl App {
         let sub = format!(
             "{} · {:.1} GB · pede {} GB de RAM",
             m.familia, m.tamanho_gb, m.ram_min_gb
+        )
+        .replace(
+            " de RAM",
+            if m.visao {
+                " de RAM · vê imagens"
+            } else {
+                " de RAM"
+            },
         )
         .replace(".0 GB", " GB")
         .replace('.', ",");
@@ -3023,6 +3263,11 @@ impl App {
                 } else {
                     self.st.favourites.push(key);
                 }
+            }
+            if ui.button("Trazer outra IA…").clicked() {
+                self.view = View::Settings;
+                self.section = Section::LocalServer;
+                ui.memory_mut(|mm| mm.close_popup());
             }
         });
         if refresh {
@@ -3258,6 +3503,8 @@ impl App {
                     self.ctx.copy_text(t);
                     self.notify("Copiado");
                 }
+                Act::SaveImage(name) => self.save_image(&name),
+                Act::Speak(mi, t) => self.toggle_voice(sid, mi, t),
                 Act::Save(t) => {
                     let title = self
                         .st
@@ -3283,17 +3530,99 @@ impl App {
         }
     }
 
+    /// Uma imagem que a IA criou, no tamanho dela.
+    fn made_image(&self, ui: &mut egui::Ui, p: &Palette, name: &str, width: f32) {
+        let key = format!("{name}#inteira");
+        let mut thumbs = self.thumbs.borrow_mut();
+        let tex = thumbs.entry(key.clone()).or_insert_with(|| {
+            let im = images::full(name)?;
+            let size = [im.width() as usize, im.height() as usize];
+            let im = egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw());
+            Some(ui.ctx().load_texture(key, im, Default::default()))
+        });
+        let Some(tex) = tex else {
+            ui.label(egui::RichText::new("A imagem não está mais no disco.").color(p.muted));
+            return;
+        };
+        let s = tex.size_vec2();
+        ui.add(
+            egui::Image::new(&*tex)
+                .fit_to_exact_size(s * (width / s.x).min(1.0))
+                .corner_radius(CornerRadius::same(12)),
+        );
+        ui.add_space(6.0);
+    }
+
+    /// As imagens de uma mensagem, em miniatura, alinhadas a direita.
+    fn message_images(&self, ui: &mut egui::Ui, p: &Palette, names: &[String], width: f32) {
+        let mut thumbs = self.thumbs.borrow_mut();
+        let pics: Vec<&egui::TextureHandle> = {
+            for n in names {
+                if !thumbs.contains_key(n) {
+                    let tex = images::thumb(n).map(|im| {
+                        let size = [im.width() as usize, im.height() as usize];
+                        ui.ctx().load_texture(
+                            n,
+                            egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw()),
+                            Default::default(),
+                        )
+                    });
+                    thumbs.insert(n.clone(), tex);
+                }
+            }
+            names.iter().filter_map(|n| thumbs[n].as_ref()).collect()
+        };
+        let size = |t: &egui::TextureHandle| {
+            let s = t.size_vec2();
+            s * (240.0 / s.x).min(180.0 / s.y).min(1.0)
+        };
+        let gap = 8.0;
+        let mut i = 0;
+        while i < pics.len() {
+            // uma linha: quantas couberem
+            let (mut j, mut w, mut h) = (i, 0.0_f32, 0.0_f32);
+            while j < pics.len() && (j == i || w + gap + size(pics[j]).x <= width * 0.78) {
+                w += size(pics[j]).x + if j > i { gap } else { 0.0 };
+                h = h.max(size(pics[j]).y);
+                j += 1;
+            }
+            let (row, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+            let mut x = row.right() - w;
+            for t in &pics[i..j] {
+                let r = Rect::from_min_size(pos2(x, row.top()), size(t));
+                egui::Image::new(*t)
+                    .corner_radius(CornerRadius::same(10))
+                    .paint_at(ui, r);
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(10),
+                    Stroke::new(1.0_f32, p.panel_border),
+                    StrokeKind::Inside,
+                );
+                x += r.width() + gap;
+            }
+            ui.add_space(6.0);
+            i = j;
+        }
+    }
+
     fn transcript(&self, ui: &mut egui::Ui, p: &Palette, sid: u64, width: f32) -> Vec<Act> {
         let mut acts = Vec::new();
         let Some(s) = self.st.session(sid) else {
             return acts;
         };
         let streaming = self.streams.contains_key(&sid);
+        let speaking = self
+            .speaking
+            .as_ref()
+            .filter(|s| s.sid == sid)
+            .map(|s| (s.msg, s.wait.clone()));
         let n = s.messages.len();
         for (mi, m) in s.messages.iter().enumerate() {
             match m.role {
                 Role::User => {
                     let max_w = width * 0.78;
+                    self.message_images(ui, p, &m.images, width);
                     let galley = ui.painter().layout(
                         m.content.clone(),
                         body(15.5),
@@ -3375,6 +3704,9 @@ impl App {
                                     });
                             });
                         }
+                        for name in &m.images {
+                            self.made_image(ui, p, name, width);
+                        }
                         self.markdown(ui, p, &m.content, mi, &m.commands, &mut acts);
                         if last_live {
                             if let Some((label, done, total)) = self.live.get(&sid) {
@@ -3404,14 +3736,14 @@ impl App {
                                 });
                             } else if m.content.is_empty() && m.thinking.is_empty() {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::theme::spinner(ui);
                                     ui.label(
                                         egui::RichText::new("Pensando…").color(p.muted).size(13.0),
                                     );
                                 });
                             } else {
                                 ui.horizontal(|ui| {
-                                    ui.spinner();
+                                    crate::theme::spinner(ui);
                                     ui.label(
                                         egui::RichText::new("Escrevendo…")
                                             .color(p.muted)
@@ -3438,6 +3770,9 @@ impl App {
                         {
                             acts.push(Act::RunAll(mi));
                         }
+                        if !m.sources.is_empty() {
+                            crate::docs::sources(ui, p, &m.sources, ("fontes", sid, mi));
+                        }
                         if !(streaming && mi == n - 1) {
                             ui.horizontal(|ui| {
                                 if icon_button(ui, ic::COPY, 24.0, 11.0, p.muted, p.hover)
@@ -3446,11 +3781,40 @@ impl App {
                                 {
                                     acts.push(Act::Copy(m.content.clone()));
                                 }
+                                if let Some(name) = m.images.first() {
+                                    if icon_button(ui, ic::DOWNLOAD, 24.0, 11.0, p.muted, p.hover)
+                                        .on_hover_text("Salvar a imagem")
+                                        .clicked()
+                                    {
+                                        acts.push(Act::SaveImage(name.clone()));
+                                    }
+                                }
                                 if icon_button(ui, ic::BOOKMARK, 24.0, 11.0, p.muted, p.hover)
                                     .on_hover_text("Salvar esta resposta")
                                     .clicked()
                                 {
                                     acts.push(Act::Save(m.content.clone()));
+                                }
+                                if !m.content.trim().is_empty() && m.images.is_empty() {
+                                    let now = speaking.as_ref().filter(|s| s.0 == mi);
+                                    let (icon, tip) = if now.is_some() {
+                                        (ic::STOP, "Parar de ler")
+                                    } else {
+                                        (ic::SPEAKER, "Ler em voz alta")
+                                    };
+                                    if icon_button(ui, icon, 24.0, 11.0, p.muted, p.hover)
+                                        .on_hover_text(tip)
+                                        .clicked()
+                                    {
+                                        acts.push(Act::Speak(mi, m.content.clone()));
+                                    }
+                                    if let Some((_, Some(wait))) = now {
+                                        ui.label(
+                                            egui::RichText::new(format!("{wait}…"))
+                                                .color(p.text3)
+                                                .size(12.0),
+                                        );
+                                    }
                                 }
                                 if !m.stats.is_empty() {
                                     ui.add_space(6.0);
@@ -3515,12 +3879,7 @@ impl App {
         let mut para = String::new();
         let flush = |ui: &mut egui::Ui, para: &mut String| {
             if !para.trim().is_empty() {
-                let text = unbox(&para.trim_end().replace("**", ""));
-                ui.add(
-                    egui::Label::new(egui::RichText::new(text).color(p.text).size(15.5))
-                        .wrap()
-                        .selectable(true),
-                );
+                crate::md::text(ui, p, &unbox(para.trim_end()), body(15.5), p.text);
                 ui.add_space(4.0);
             }
             para.clear();
@@ -3542,7 +3901,7 @@ impl App {
                 let mut file_path = String::new();
                 if let Some((kind, text)) = &block {
                     lang = kind.clone();
-                    if kind == "arquivo" || kind == "mcp" {
+                    if matches!(kind.as_str(), "arquivo" | "acrescentar" | "mcp") {
                         let (path, content) = text.split_once('\n').unwrap_or((text, ""));
                         file_path = path.to_string();
                         code = content.to_string();
@@ -3573,7 +3932,10 @@ impl App {
                             let label = match (is_run, lang.as_str()) {
                                 (true, "web") => "Abrir página".to_string(),
                                 (true, "busca") => "Pesquisar na web".to_string(),
-                                (true, "arquivo") => format!("Criar arquivo · {file_path}"),
+                                (true, "arquivo") => format!("Gravar arquivo · {file_path}"),
+                                (true, "acrescentar") => {
+                                    format!("Acrescentar no fim · {file_path}")
+                                }
                                 (true, "mcp") => format!("Ferramenta MCP · {file_path}"),
                                 (true, "skill") => format!("Ler a skill · {file_path}"),
                                 (true, _) => "Comando".to_string(),
@@ -3632,7 +3994,7 @@ impl App {
                                 }
                                 CmdStatus::Running => {
                                     ui.horizontal(|ui| {
-                                        ui.spinner();
+                                        crate::theme::spinner(ui);
                                         ui.label(
                                             egui::RichText::new("Rodando…")
                                                 .color(p.muted)
@@ -3672,33 +4034,61 @@ impl App {
                 ui.add_space(6.0);
                 continue;
             }
-            if let Some(h) = t
-                .strip_prefix("### ")
-                .or_else(|| t.strip_prefix("## "))
-                .or_else(|| t.strip_prefix("# "))
-            {
+            let level = t.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&level) && t[level..].starts_with(' ') {
                 flush(ui, &mut para);
-                let size = if t.starts_with("# ") {
-                    20.0
-                } else if t.starts_with("## ") {
-                    18.0
-                } else {
-                    16.5
-                };
-                ui.label(
-                    egui::RichText::new(h.replace("**", ""))
-                        .font(strong(size))
-                        .color(p.text_strong),
-                );
+                let size = [20.0, 18.0, 16.5, 15.5][level.min(4) - 1];
+                ui.add_space(4.0);
+                crate::md::text(ui, p, t[level..].trim(), strong(size), p.text_strong);
                 ui.add_space(2.0);
                 continue;
             }
-            if let Some(b) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-                para.push_str(&format!(
-                    "{}•  {}\n",
-                    " ".repeat((line.len() - t.len()).min(8)),
-                    b
-                ));
+            if t.len() > 2
+                && ["---", "***", "___"].iter().any(|r| t.starts_with(r))
+                && t.chars()
+                    .all(|c| c == t.chars().next().unwrap_or(' ') || c == ' ')
+            {
+                flush(ui, &mut para);
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                continue;
+            }
+            if let Some(tb) = crate::md::table(line, &mut lines) {
+                flush(ui, &mut para);
+                ui.add_space(2.0);
+                crate::md::show_table(ui, p, &tb, 14.0);
+                ui.add_space(8.0);
+                continue;
+            }
+            if t.starts_with('>') {
+                flush(ui, &mut para);
+                let strip = |l: &str| {
+                    let l = l.trim_start().trim_start_matches('>');
+                    l.strip_prefix(' ').unwrap_or(l).to_string()
+                };
+                let mut q = vec![strip(t)];
+                while let Some(l) = lines.next_if(|l| l.trim_start().starts_with('>')) {
+                    q.push(strip(l));
+                }
+                crate::md::quote(ui, p, &q.join("\n"), body(15.5));
+                ui.add_space(4.0);
+                continue;
+            }
+            if let Some((indent, mark, text)) = crate::md::item(line) {
+                flush(ui, &mut para);
+                // as linhas recuadas seguintes sao do mesmo item
+                let mut text = unbox(text);
+                while let Some(l) = lines.next_if(|l| {
+                    l.starts_with("  ")
+                        && !l.trim().is_empty()
+                        && !l.trim_start().starts_with("```")
+                        && crate::md::item(l).is_none()
+                }) {
+                    text.push('\n');
+                    text.push_str(l.trim());
+                }
+                crate::md::list_item(ui, p, indent, &mark, &text, body(15.5));
                 continue;
             }
             if t.is_empty() {
@@ -3716,7 +4106,6 @@ impl App {
             return;
         };
         self.frames += 1;
-        ctx.request_repaint();
         let now = ctx.input(|i| i.time);
         let busy = self.pending_send.is_some()
             || self.pending_run.is_some()
@@ -3725,11 +4114,10 @@ impl App {
             || self.conv.state.lock().unwrap().running
             || !self.streams.is_empty()
             || self.account.looking
-            || self
-                .st
-                .sessions
-                .iter()
-                .any(|s| self.has_open_commands(s.id));
+            // um comando que so espera a aprovacao da pessoa nao segura a foto
+            || self.st.sessions.iter().any(|s| self.running_command(s.id))
+            || (std::env::args().any(|a| a == "--enviar")
+                && self.st.sessions.iter().any(|s| self.has_open_commands(s.id)));
         let connecting = self
             .mcp_status
             .values()
@@ -3738,6 +4126,13 @@ impl App {
         let waiting = (self.catalog.is_empty() && self.engine.error.is_empty() && now < 20.0)
             || (connecting && now < 90.0)
             || (busy && now < 600.0);
+        // esperando a IA, desenha pouco: a janela sem placa de video usa o
+        // mesmo processador que ela
+        if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            ctx.request_repaint();
+        }
         if self.frames >= 120 && !waiting && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
@@ -3783,7 +4178,20 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
-        if self.engine.ready && !self.catalog.is_empty() {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|p| p.is_file())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            self.attachments.extend(dropped);
+            self.focus_composer = true;
+        }
+        self.read_attachments();
+        if self.engine.ready && !self.catalog.is_empty() && self.reading().is_none() {
             if let Some(t) = self.pending_send.take() {
                 let sid = self.new_session(PaneKind::Agent);
                 self.send_prompt(sid, t);
@@ -3920,6 +4328,7 @@ impl eframe::App for App {
         if self.shot.is_none() {
             self.st.save();
         }
+        self.speaking = None;
         // desliga os servidores MCP que o app abriu
         let all: Vec<Arc<mcp::Client>> = self
             .mcp

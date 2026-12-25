@@ -16,7 +16,7 @@ fn page_frame() -> egui::Frame {
 }
 
 /// Cartao do Open-Build: superficie, borda fina, canto de 16px e sombra suave.
-fn card(p: &Palette) -> egui::Frame {
+pub fn card(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(if p.dark {
             p.raised
@@ -132,22 +132,28 @@ impl App {
                 theme::section_label(ui, p, "Conversas marcadas");
                 let marked: Vec<&Session> = self.st.sessions.iter().filter(|s| s.bookmarked).collect();
                 if marked.is_empty() {
-                    ui.label(RichText::new("Clique com o botão direito numa sessão do menu lateral e escolha Marcar.").color(p.faint).size(13.5));
+                    ui.label(RichText::new("Clique com o botão direito numa sessão do menu lateral e escolha Marcar.").color(p.muted).size(13.5));
                 }
                 for s in marked {
                     ui.horizontal(|ui| {
-                        if ui.link(RichText::new(&s.title).color(p.text_strong)).clicked() {
-                            open = Some(s.id);
-                        }
-                        if theme::small_button(ui, p, "Tirar").clicked() {
-                            unbookmark = Some(s.id);
-                        }
+                        ui.set_min_height(36.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::small_button(ui, p, "Tirar").clicked() {
+                                unbookmark = Some(s.id);
+                            }
+                            if theme::small_button(ui, p, "Abrir").clicked() {
+                                open = Some(s.id);
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(&s.title).color(p.text_strong)).truncate());
+                            });
+                        });
                     });
                 }
                 ui.add_space(16.0);
                 theme::section_label(ui, p, "Respostas salvas");
                 if self.st.saved.is_empty() {
-                    ui.label(RichText::new("Use o botão de salvar embaixo de uma resposta para guardar ela aqui.").color(p.faint).size(13.5));
+                    ui.label(RichText::new("Use o botão de salvar embaixo de uma resposta para guardar ela aqui.").color(p.muted).size(13.5));
                 }
                 for (i, item) in self.st.saved.iter().enumerate().rev() {
                     card(p).show(ui, |ui| {
@@ -215,6 +221,7 @@ impl App {
                 "IA",
                 &[
                     (Section::LocalServer, "Motor do Open-LLMs"),
+                    (Section::Docs, "Documentos"),
                     (Section::Agents, "Agente"),
                 ],
             ),
@@ -269,6 +276,7 @@ impl App {
                             Section::Account => self.s_account(ui, p),
                             Section::Appearance => self.s_appearance(ui, p),
                             Section::LocalServer => self.s_engine(ui, p),
+                            Section::Docs => self.s_docs(ui, p),
                             Section::Agents => self.s_agents(ui, p),
                             Section::Shortcuts => self.s_shortcuts(ui, p),
                             Section::Cleanup => self.s_cleanup(ui, p),
@@ -281,7 +289,7 @@ impl App {
             });
     }
 
-    fn head(ui: &mut egui::Ui, p: &Palette, title: &str, desc: &str) {
+    pub fn head(ui: &mut egui::Ui, p: &Palette, title: &str, desc: &str) {
         ui.label(
             RichText::new(title)
                 .font(theme::strong(24.0))
@@ -292,7 +300,7 @@ impl App {
         ui.add_space(18.0);
     }
 
-    fn card_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
+    pub fn card_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
         ui.label(
             RichText::new(title)
                 .font(theme::strong(15.0))
@@ -392,18 +400,26 @@ impl App {
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             Self::card_title(ui, p, "Como rodar as IAs");
-            let before = self.st.motor;
-            ui.radio_value(&mut self.st.motor, Motor::Auto, "Automático: o motor próprio do Open-LLMs quando a IA tem suporte, senão o llama.cpp");
-            ui.radio_value(&mut self.st.motor, Motor::LlamaCpp, "Sempre o llama.cpp");
-            if before != self.st.motor {
+            let before = (self.st.motor, self.st.think);
+            theme::radio(ui, p, &mut self.st.motor, Motor::Auto, "Automático: o motor próprio do Open-LLMs quando a IA tem suporte, senão o llama.cpp", "");
+            theme::radio(ui, p, &mut self.st.motor, Motor::LlamaCpp, "Sempre o llama.cpp", "");
+            ui.add_space(10.0);
+            ui.label(RichText::new("Quanto a IA pensa antes de responder").font(theme::strong(13.5)).color(p.text_strong));
+            theme::radio(ui, p, &mut self.st.think, Think::No, "Nada: respostas mais rápidas", "");
+            theme::radio(ui, p, &mut self.st.think, Think::Short, "Um pouco: bom equilíbrio neste PC", "O agente age direto e só pensa quando um passo dá errado.");
+            theme::radio(ui, p, &mut self.st.think, Think::Free, "À vontade: pode demorar vários minutos", "");
+            ui.label(RichText::new("Só muda as IAs que pensam antes de responder.").color(p.text3).size(12.5));
+            if before != (self.st.motor, self.st.think) {
                 self.notify("Vale a partir da próxima mensagem");
             }
         });
         ui.add_space(16.0);
+        self.bring_card(ui, p);
+        ui.add_space(16.0);
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                Self::card_title(ui, p, "IAs do catálogo");
+                Self::card_title(ui, p, "As IAs");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.catalog_note.is_empty() && self.engine.error.is_empty() {
                         ui.label(RichText::new(&self.catalog_note).color(p.text3).size(12.5));
@@ -553,19 +569,33 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Tema");
                 let before = self.st.theme;
-                ui.radio_value(&mut self.st.theme, ThemeChoice::Dark, "Escuro");
-                ui.radio_value(&mut self.st.theme, ThemeChoice::Light, "Claro");
+                theme::radio(ui, p, &mut self.st.theme, ThemeChoice::Dark, "Escuro", "");
+                theme::radio(ui, p, &mut self.st.theme, ThemeChoice::Light, "Claro", "");
                 if before != self.st.theme {
                     theme::apply(&self.ctx, self.st.theme == ThemeChoice::Dark);
                 }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                ui.label("Voz que lê as respostas");
+                theme::radio(ui, p, &mut self.st.voice_low, false, "Feminina", "");
+                theme::radio(ui, p, &mut self.st.voice_low, true, "Masculina", "");
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
                 ui.label("Tamanho do texto");
-                if ui
-                    .add(egui::Slider::new(&mut self.st.zoom, 0.8..=1.5).step_by(0.05))
-                    .changed()
-                {
+                // botoes, porque um controle de arrastar foge do mouse quando a
+                // janela inteira muda de tamanho
+                let before = self.st.zoom;
+                if theme::small_button(ui, p, "−").clicked() {
+                    self.st.zoom -= 0.05;
+                }
+                ui.label(format!("{:.0}%", self.st.zoom * 100.0));
+                if theme::small_button(ui, p, "+").clicked() {
+                    self.st.zoom += 0.05;
+                }
+                self.st.zoom = self.st.zoom.clamp(0.8, 1.5);
+                if self.st.zoom != before {
                     self.ctx.set_zoom_factor(self.st.zoom);
                 }
             });
@@ -577,48 +607,66 @@ impl App {
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label("Enviar a mensagem com");
-            ui.radio_value(
+            theme::radio(
+                ui,
+                p,
                 &mut self.st.send_key,
                 SendKey::Enter,
                 "Enter (Shift+Enter pula linha)",
+                "",
             );
-            ui.radio_value(
+            theme::radio(
+                ui,
+                p,
                 &mut self.st.send_key,
                 SendKey::CtrlEnter,
                 "Ctrl+Enter (Enter pula linha)",
+                "",
             );
             ui.add_space(10.0);
-            egui::Grid::new("keys")
-                .num_columns(2)
-                .spacing([30.0, 8.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for (k, d) in [
-                        ("Ctrl+Shift+L", "Ir para a caixa de mensagem"),
-                        (
-                            "Shift+Tab",
-                            "Trocar o modo do agente (na caixa de mensagem)",
-                        ),
-                        ("Ctrl+Shift+N / Ctrl+Shift+O", "Nova sessão"),
-                        ("Ctrl+Shift+K", "Buscar nas sessões"),
-                        ("Ctrl+Tab / Alt+↓", "Próxima sessão"),
-                        ("Ctrl+Shift+Tab / Alt+↑", "Sessão anterior"),
-                        ("Ctrl+Shift+S", "Mostrar ou esconder o menu lateral"),
-                        ("Ctrl+,", "Abrir as Configurações"),
-                        ("Ctrl+/", "Ver os atalhos"),
-                        ("Ctrl+Enter", "Rodar uma célula do caderno"),
-                        (
-                            "/compact",
-                            "Resumir a conversa para liberar espaço (também /smol e /condense)",
-                        ),
-                        ("@caminho", "Citar um arquivo: o conteúdo vai para o agente"),
-                        ("/nome-da-skill", "Usar uma skill nesta mensagem"),
-                    ] {
-                        ui.label(RichText::new(k).font(theme::mono(13.0)));
-                        ui.label(d);
-                        ui.end_row();
-                    }
-                });
+            for (i, (k, d)) in [
+                ("Ctrl+Shift+L", "Ir para a caixa de mensagem"),
+                (
+                    "Shift+Tab",
+                    "Trocar o modo do agente (na caixa de mensagem)",
+                ),
+                ("Ctrl+Shift+N / Ctrl+Shift+O", "Nova sessão"),
+                ("Ctrl+Shift+K", "Buscar nas sessões"),
+                ("Ctrl+Tab / Alt+↓", "Próxima sessão"),
+                ("Ctrl+Shift+Tab / Alt+↑", "Sessão anterior"),
+                ("Ctrl+Shift+S", "Mostrar ou esconder o menu lateral"),
+                ("Ctrl+,", "Abrir as Configurações"),
+                ("Ctrl+/", "Ver os atalhos"),
+                ("Ctrl+Enter", "Rodar uma célula do caderno"),
+                (
+                    "/compact",
+                    "Resumir a conversa para liberar espaço (também /smol e /condense)",
+                ),
+                ("@caminho", "Citar um arquivo: o conteúdo vai para o agente"),
+                ("/nome-da-skill", "Usar uma skill nesta mensagem"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                egui::Frame::new()
+                    .fill(if i % 2 == 1 {
+                        p.chip
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui(egui::vec2(230.0, 18.0), |ui| {
+                                ui.set_min_width(230.0);
+                                ui.label(RichText::new(k).font(theme::mono(13.0)));
+                            });
+                            ui.add(egui::Label::new(d).wrap());
+                        });
+                    });
+            }
         });
     }
 
@@ -731,6 +779,36 @@ impl App {
                 "A interface da janela",
                 "MIT ou Apache 2.0",
                 "https://github.com/emilk/egui",
+            ),
+            part(
+                "PDFium e go-pdfium",
+                "A leitura dos PDFs",
+                "BSD, Apache 2.0 e MIT",
+                "https://github.com/klippa-app/go-pdfium",
+            ),
+            part(
+                "go-mp3, flac, oggvorbis e Pion Opus",
+                "A leitura dos áudios",
+                "Apache 2.0, domínio público e MIT",
+                "https://github.com/pion/opus",
+            ),
+            part(
+                "stable-diffusion.cpp e TAESD",
+                "O motor que cria imagens",
+                "MIT",
+                "https://github.com/leejet/stable-diffusion.cpp",
+            ),
+            part(
+                "DreamShaper 8 LCM",
+                "A IA que cria imagens",
+                "CreativeML OpenRAIL-M",
+                "https://huggingface.co/Lykon/dreamshaper-8-lcm",
+            ),
+            part(
+                "Pocket TTS, da Kyutai",
+                "A voz que lê as respostas",
+                "CC BY 4.0",
+                "https://huggingface.co/kyutai/pocket-tts",
             ),
             part(
                 "rfd",
@@ -1175,7 +1253,7 @@ impl App {
                     }
                     Some(McpState::Connecting) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(
                                 RichText::new("Ligando… (na primeira vez pode baixar o programa)")
                                     .color(p.muted)
@@ -1199,7 +1277,7 @@ impl App {
                     }
                     Some(McpState::LoggingIn) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            crate::theme::spinner(ui);
                             ui.label(
                                 RichText::new("Termine o login no navegador que abriu (até 5 minutos)…")
                                     .color(p.muted)
@@ -1491,7 +1569,7 @@ impl App {
                         .hint_text("https://github.com/pessoa/plugin"),
                 );
                 if self.plugin_busy {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Baixando…").color(p.muted));
                 } else if theme::primary_button(
                     ui,
@@ -1683,7 +1761,7 @@ impl App {
                     ui.label(RichText::new(format!("A versão {v} já foi baixada e vale quando o app abrir de novo.")).color(p.ok_ink).size(13.0));
                 }
                 UpdState::Checking => {
-                    ui.spinner();
+                    crate::theme::spinner(ui);
                     ui.label(RichText::new("Procurando e baixando…").color(p.muted).size(13.0));
                 }
                 st => {

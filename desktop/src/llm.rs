@@ -14,6 +14,8 @@ pub enum LlmEvent {
         done: u64,
         total: u64,
     },
+    /// Trechos dos documentos usados na resposta.
+    Sources(Vec<crate::docs::Source>),
     /// Numeros do fim: tokens por segundo e tokens gerados.
     Stats {
         tok_s: f64,
@@ -25,13 +27,49 @@ pub enum LlmEvent {
     Brain(Box<crate::brain::Step>),
 }
 
+/// Uma mensagem da conversa: papel "user" ou "assistant", texto e imagens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatMsg {
+    pub role: String,
+    pub text: String,
+    /// Nomes das imagens guardadas pelo app (veja images.rs).
+    pub images: Vec<String>,
+}
+
+impl ChatMsg {
+    pub fn new(role: &str, text: impl Into<String>) -> ChatMsg {
+        ChatMsg {
+            role: role.into(),
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// O conteudo no formato da API: so texto, ou partes quando ha imagens.
+    fn content(&self) -> serde_json::Value {
+        if self.images.is_empty() {
+            return self.text.clone().into();
+        }
+        let mut parts = Vec::new();
+        for i in &self.images {
+            parts.push(match crate::images::data_url(i) {
+                Some(url) => serde_json::json!({"type": "image_url", "image_url": {"url": url}}),
+                None => serde_json::json!({"type": "text", "text": "[imagem apagada deste PC]"}),
+            });
+        }
+        if !self.text.is_empty() {
+            parts.push(serde_json::json!({"type": "text", "text": self.text}));
+        }
+        parts.into()
+    }
+}
+
 #[derive(Clone)]
 pub struct ChatRequest {
     pub base_url: String,
     pub model: String,
     pub system: String,
-    /// (role, content) with role "user" or "assistant".
-    pub messages: Vec<(String, String)>,
+    pub messages: Vec<ChatMsg>,
     /// Campos a mais no pedido (o motor do Open-LLMs le "open_llms").
     pub extra: Option<serde_json::Value>,
     /// Chave do servico (a treinadora e a conta Open World usam; o motor do PC nao pede).
@@ -43,7 +81,7 @@ fn base(url: &str) -> String {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::net::web()
         .timeout_connect(std::time::Duration::from_secs(10))
         .timeout_read(std::time::Duration::from_secs(600))
         .build()
@@ -78,8 +116,8 @@ fn describe(e: ureq::Error) -> String {
 /// Streams a reply, calling `emit` for every piece. Stops early when `cancel` is set.
 pub fn stream_chat(req: ChatRequest, cancel: Arc<AtomicBool>, mut emit: impl FnMut(LlmEvent)) {
     let mut msgs = vec![serde_json::json!({"role": "system", "content": req.system})];
-    for (r, c) in &req.messages {
-        msgs.push(serde_json::json!({"role": r, "content": c}));
+    for m in &req.messages {
+        msgs.push(serde_json::json!({"role": m.role, "content": m.content()}));
     }
     let mut body = serde_json::json!({"model": req.model, "messages": msgs, "stream": true});
     if let (Some(serde_json::Value::Object(x)), Some(b)) = (&req.extra, body.as_object_mut()) {
@@ -142,6 +180,11 @@ pub fn stream_chat(req: ChatRequest, cancel: Arc<AtomicBool>, mut emit: impl FnM
                     done: n("feito"),
                     total: n("total"),
                 });
+            }
+            if let Some(f) = x.get("fontes") {
+                if let Ok(s) = serde_json::from_value(f.clone()) {
+                    emit(LlmEvent::Sources(s));
+                }
             }
             if let Some(t) = x.get("tok_s").and_then(|v| v.as_f64()) {
                 let tokens = v

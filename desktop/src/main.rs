@@ -2,16 +2,23 @@
 mod account;
 mod agent;
 mod app;
+mod attach;
 mod brain;
+mod bring;
 mod coach;
 mod converter;
+mod docs;
+mod draw;
 mod engine;
+mod images;
 mod llm;
 mod mcp;
 mod mcp_auth;
+mod md;
 #[cfg(test)]
 mod medir;
 mod model;
+mod net;
 mod openrouter;
 mod pages;
 mod panes;
@@ -20,6 +27,7 @@ mod skills;
 mod theme;
 mod tools;
 mod update;
+mod voice;
 
 use eframe::egui;
 use std::path::PathBuf;

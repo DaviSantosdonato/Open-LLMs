@@ -206,6 +206,31 @@ pub fn icon_data() -> egui::IconData {
     }
 }
 
+/// A rodinha de espera, em 8 passos por segundo. A do egui redesenha a janela
+/// 60 vezes por segundo e tira processador da IA, que e quem esta trabalhando.
+pub fn spinner(ui: &mut egui::Ui) {
+    let size = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    const DOTS: usize = 8;
+    let step = (ui.input(|i| i.time) * DOTS as f64) as usize % DOTS;
+    let color = ui.visuals().strong_text_color();
+    for d in 0..DOTS {
+        let a = std::f32::consts::TAU * d as f32 / DOTS as f32;
+        let age = (step + DOTS - d) % DOTS; // 0: a bolinha da vez
+        let fade = 1.0 - age as f32 / DOTS as f32;
+        ui.painter().circle_filled(
+            rect.center() + egui::Vec2::angled(a) * size * 0.34,
+            size * 0.075,
+            color.gamma_multiply(0.15 + 0.85 * fade * fade),
+        );
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(125));
+}
+
 /// Barra de andamento: trilho discreto e o preenchimento no degrade da logo,
 /// com as pontas redondas. frac < 0: sem total conhecido (faixa que anda).
 pub fn progress(ui: &mut egui::Ui, p: &Palette, frac: f32, height: f32) {
@@ -216,7 +241,8 @@ pub fn progress(ui: &mut egui::Ui, p: &Palette, frac: f32, height: f32) {
         .rect_filled(rect, r, if p.dark { p.active } else { p.chip });
     let (x0, x1) = if frac < 0.0 {
         let t = (ui.ctx().input(|i| i.time) as f32 * 0.8).fract();
-        ui.ctx().request_repaint();
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
         let a = (t * 1.4 - 0.4).max(0.0);
         (a, (t * 1.4).min(1.0))
     } else {
@@ -383,14 +409,10 @@ pub fn ghost_button(ui: &mut egui::Ui, p: &Palette, text: &str, enabled: bool) -
 
 /// Rotulo de secao: 11px negrito, MAIUSCULAS, letras espacadas, cor text3.
 pub fn section_label(ui: &mut egui::Ui, p: &Palette, text: &str) {
-    let spaced: String = text
-        .to_uppercase()
-        .chars()
-        .flat_map(|c| [c, '\u{200A}'])
-        .collect();
     ui.label(
-        egui::RichText::new(spaced)
+        egui::RichText::new(text.to_uppercase())
             .font(strong(11.0))
+            .extra_letter_spacing(1.0)
             .color(p.text3),
     );
 }
@@ -441,6 +463,10 @@ pub mod ic {
     pub const RESTORE: char = '\u{E923}';
     pub const CLOSE: char = '\u{E8BB}';
     pub const COPY: char = '\u{E8C8}';
+    pub const SPEAKER: char = '\u{E767}';
+    pub const IMAGE: char = '\u{E8B9}';
+    pub const DOWNLOAD: char = '\u{E896}';
+    pub const STOP: char = '\u{E71A}';
     pub const CHECK: char = '\u{E73E}';
     pub const CANCEL: char = '\u{E711}';
     pub const PLAY: char = '\u{E768}';
@@ -451,6 +477,8 @@ pub mod ic {
     pub const STAR: char = '\u{E734}';
     pub const TRAIN: char = '\u{E7BE}';
     pub const CONVERT: char = '\u{E8AB}';
+    pub const UP: char = '\u{E74A}';
+    pub const DOWN: char = '\u{E74B}';
 }
 
 /// Phosphor (licenca MIT), no Mac e no Linux, onde a fonte da Segoe nao existe.
@@ -486,6 +514,10 @@ pub mod ic {
     pub const RESTORE: char = '\u{E1CE}';
     pub const CLOSE: char = '\u{E4F6}';
     pub const COPY: char = '\u{E1CA}';
+    pub const SPEAKER: char = '\u{E44A}';
+    pub const IMAGE: char = '\u{E2CA}';
+    pub const DOWNLOAD: char = '\u{E20C}';
+    pub const STOP: char = '\u{E46C}';
     pub const CHECK: char = '\u{E182}';
     pub const CANCEL: char = '\u{E4F6}';
     pub const PLAY: char = '\u{E3D0}';
@@ -496,6 +528,8 @@ pub mod ic {
     pub const STAR: char = '\u{E46A}';
     pub const TRAIN: char = '\u{E762}';
     pub const CONVERT: char = '\u{E094}';
+    pub const UP: char = '\u{E08E}';
+    pub const DOWN: char = '\u{E03E}';
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {
@@ -546,6 +580,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
+        s.visuals.slider_trailing_fill = true;
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.interact_size.y = 30.0;
@@ -675,6 +710,69 @@ pub fn small_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Respons
     );
     ui.painter()
         .galley(r.center() - galley.size() / 2.0, galley, p.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Uma linha de texto que termina em "…" quando nao cabe na largura.
+pub fn line(ui: &egui::Ui, at: egui::Pos2, width: f32, text: &str, font: FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+    let g = ui.fonts(|f| f.layout_job(job));
+    ui.painter()
+        .galley(at - egui::vec2(0.0, g.size().y / 2.0), g, color);
+}
+
+/// Uma opcao entre varias (bolinha), com contorno que aparece nos dois temas.
+pub fn radio<T: PartialEq>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    now: &mut T,
+    value: T,
+    text: &str,
+    hint: &str,
+) -> egui::Response {
+    let on = *now == value;
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.into(), body(14.0), p.text_strong);
+    let room = (ui.available_width() - g.size().x - 40.0).max(80.0);
+    let h = ui.painter().layout(hint.into(), body(13.5), p.muted, room);
+    let extra = if hint.is_empty() {
+        0.0
+    } else {
+        h.size().x + 10.0
+    };
+    let size = Vec2::new(
+        28.0 + g.size().x + extra,
+        h.size().y.max(g.size().y).max(18.0) + 12.0,
+    );
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() && !on {
+        *now = value;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, text));
+    let c = egui::pos2(rect.left() + 9.0, rect.center().y);
+    let ring = if on {
+        p.primary
+    } else if resp.hovered() || resp.has_focus() {
+        p.text3
+    } else {
+        p.border_strong
+    };
+    ui.painter()
+        .circle_stroke(c, 8.0, Stroke::new(if on { 2.0_f32 } else { 1.5 }, ring));
+    if on {
+        ui.painter().circle_filled(c, 4.0, p.primary);
+    }
+    let x = rect.left() + 28.0;
+    ui.painter().galley(
+        egui::pos2(x + g.size().x + 10.0, rect.center().y - h.size().y / 2.0),
+        h,
+        p.muted,
+    );
+    ui.painter()
+        .galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, p.text);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

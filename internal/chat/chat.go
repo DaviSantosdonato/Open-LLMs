@@ -39,6 +39,10 @@ type Session struct {
 	Thinking bool
 	// MaxTokens, se maior que zero, e o maximo de tokens de uma resposta.
 	MaxTokens int
+	// MaxThink, se maior ou igual a zero, e o maximo de tokens de raciocinio
+	// nas IAs que comecam a resposta pensando.
+	MaxThink int
+	base     model.Sampler // os ajustes de fabrica da IA
 	// Trace, quando ligado, recebe o que a IA fez por dentro a cada palavra
 	// que gera (so as IAs do motor proprio que deixam ver).
 	Trace func(Step)
@@ -294,8 +298,23 @@ func Open(path string, ctx, threads int) (*Session, error) {
 	temp := float32(g.Float("general.sampling.temp", f.temp))
 	topK := int(g.Int("general.sampling.top_k", f.topK))
 	topP := float32(g.Float("general.sampling.top_p", f.topP))
+	samp := model.NewSampler(temp, topK, topP, uint64(time.Now().UnixNano()))
 	return &Session{g: g, tk: tk, m: m, arch: arch, endTurn: endTurn, stop: stop, first: true,
-		samp: model.NewSampler(temp, topK, topP, uint64(time.Now().UnixNano()))}, nil
+		MaxThink: -1, samp: samp, base: *samp}, nil
+}
+
+// Tune ajusta o sorteio das palavras; nil volta para o padrao da IA.
+func (s *Session) Tune(temp, topP *float64, seed *int64) {
+	*s.samp = s.base
+	if temp != nil {
+		s.samp.Temp = float32(*temp)
+	}
+	if topP != nil {
+		s.samp.TopP = float32(*topP)
+	}
+	if seed != nil {
+		s.samp = model.NewSampler(s.samp.Temp, s.samp.TopK, s.samp.TopP, uint64(*seed))
+	}
 }
 
 func (s *Session) Close() { s.g.Close() }
@@ -400,7 +419,8 @@ func (s *Session) Send(ctx context.Context, line string, out func(string)) (Stat
 		if id == closeID {
 			thinking = false
 		}
-		if s.stop[id] && thinking && ctx.Err() == nil {
+		full := s.MaxThink >= 0 && st.Tokens >= s.MaxThink // ja pensou o bastante
+		if (s.stop[id] || full) && thinking && ctx.Err() == nil {
 			thinking = false
 			out("\n</think>\n\n")
 			for _, cid := range s.tk.Encode("\n</think>\n\n", false, true) {

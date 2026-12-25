@@ -9,23 +9,80 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/OpenWorld-lab/Open-LLMs/internal/catalog"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/chat"
+	"github.com/OpenWorld-lab/Open-LLMs/internal/picture"
 	"github.com/OpenWorld-lab/Open-LLMs/internal/runner"
 	"github.com/OpenWorld-lab/Open-LLMs/model"
 )
 
 type Msg struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string
+	Content string // o texto (o das partes tambem, quando ha imagens)
+	Parts   []Part // so nas mensagens com imagem: texto e imagens, na ordem
+	// ferramentas (so no llama.cpp): o que a IA pediu, e a qual pedido a
+	// mensagem do papel tool responde
+	ToolCalls json.RawMessage
+	ToolID    string
+}
+
+// Part e um pedaco de uma mensagem com imagem: um texto ou uma imagem
+// (data:image/png;base64,...).
+type Part struct{ Text, Image string }
+
+// Images conta as imagens da mensagem.
+func (m Msg) Images() int {
+	n := 0
+	for _, p := range m.Parts {
+		if p.Image != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// Join acrescenta outra mensagem no fim desta.
+func (m *Msg) Join(o Msg) {
+	if m.Parts != nil || o.Parts != nil {
+		m.Parts = append(m.parts(), o.parts()...)
+	}
+	m.Content += "\n\n" + o.Content
+}
+
+func (m Msg) parts() []Part {
+	if m.Parts != nil || m.Content == "" {
+		return m.Parts
+	}
+	return []Part{{Text: m.Content}}
+}
+
+// MarshalJSON escreve a mensagem no formato da API de chat.
+func (m Msg) MarshalJSON() ([]byte, error) {
+	var content any = m.Content
+	if m.Parts != nil {
+		list := []any{}
+		for _, p := range m.Parts {
+			if p.Image != "" {
+				list = append(list, map[string]any{"type": "image_url", "image_url": map[string]string{"url": p.Image}})
+			} else {
+				list = append(list, map[string]string{"type": "text", "text": p.Text})
+			}
+		}
+		content = list
+	}
+	return json.Marshal(struct {
+		Role      string          `json:"role"`
+		Content   any             `json:"content"`
+		ToolCalls json.RawMessage `json:"tool_calls,omitempty"`
+		ToolID    string          `json:"tool_call_id,omitempty"`
+	}{m.Role, content, m.ToolCalls, m.ToolID})
 }
 
 type Stats struct {
@@ -55,11 +112,9 @@ type Backend interface {
 // ---------- llama.cpp ----------
 
 type Llama struct {
-	maxTok int
-	cmd    *exec.Cmd
-	port   int
+	*proc
+	p      Params
 	ctxMax int
-	done   chan struct{}
 }
 
 func freePort() int {
@@ -76,60 +131,43 @@ func freePort() int {
 }
 
 // StartLlama sobe o llama-server em segundo plano e espera o modelo carregar.
-func StartLlama(r runner.Runner, m catalog.Model, ramGB float64) (*Llama, error) {
+// Com vision, sobe junto o arquivo de visao (que ja tem que estar baixado).
+func StartLlama(r runner.Runner, m catalog.Model, ramGB float64, vision bool) (*Llama, error) {
 	port := freePort()
-	cmd := r.ServerCommand(m, ramGB, port)
-	os.MkdirAll(filepath.Join(r.Home, "logs"), 0o755)
-	logPath := filepath.Join(r.Home, "logs", "llama-server.log")
-	if f, err := os.Create(logPath); err == nil {
-		cmd.Stdout, cmd.Stderr = f, f
-	}
-	if err := cmd.Start(); err != nil {
+	p, err := startServer(r, r.ServerCommand(m, ramGB, port, vision), port, "llama-server.log", "/health")
+	if err != nil {
 		return nil, err
 	}
-	l := &Llama{cmd: cmd, port: port, ctxMax: r.CtxFor(m, ramGB), done: make(chan struct{})}
-	go func() { cmd.Wait(); close(l.done) }()
-	deadline := time.Now().Add(15 * time.Minute)
-	for time.Now().Before(deadline) {
-		select {
-		case <-l.done:
-			return nil, fmt.Errorf("o llama.cpp fechou ao carregar o modelo (detalhes em %s)", logPath)
-		case <-time.After(300 * time.Millisecond):
-		}
-		resp, err := http.Get(l.URL() + "/health")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				return l, nil
-			}
-		}
-	}
-	l.Close()
-	return nil, errors.New("o modelo demorou demais para carregar")
+	return &Llama{proc: p, ctxMax: r.CtxFor(m, ramGB, vision)}, nil
 }
 
-func (l *Llama) URL() string    { return fmt.Sprintf("http://127.0.0.1:%d", l.port) }
+// loadError acha no registro do llama.cpp por que a IA nao abriu.
+func loadError(logPath string) string {
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if i := strings.Index(l, "unknown model architecture"); i >= 0 {
+			return ": este tipo de IA ainda nao e suportado, " + strings.TrimSpace(l[i:])
+		}
+		if i := strings.Index(l, "error loading model: "); i >= 0 {
+			return ": " + strings.TrimSpace(l[i+len("error loading model: "):])
+		}
+	}
+	return ""
+}
+
 func (l *Llama) Engine() string { return "llama.cpp " + runner.LlamaTag }
 func (l *Llama) Reset()         {}
 func (l *Llama) CtxMax() int    { return l.ctxMax }
 
-func (l *Llama) Close() {
-	if l.cmd.Process != nil {
-		l.cmd.Process.Kill()
-		select {
-		case <-l.done:
-		case <-time.After(3 * time.Second):
-		}
-	}
-}
-
 func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 	hist = Trim(hist, l.ctxMax)
-	req0 := map[string]any{"messages": hist, "stream": true}
-	if l.maxTok > 0 {
-		req0["max_tokens"] = l.maxTok
+	body, err := json.Marshal(l.p.body(hist))
+	if err != nil {
+		return Stats{}, err
 	}
-	body, _ := json.Marshal(req0)
 	req, err := http.NewRequestWithContext(ctx, "POST", l.URL()+"/v1/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return Stats{}, err
@@ -144,6 +182,15 @@ func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
+		if e.Error.Message != "" {
+			return Stats{}, fmt.Errorf("llama.cpp respondeu %s: %s", resp.Status, e.Error.Message)
+		}
 		return Stats{}, fmt.Errorf("llama.cpp respondeu %s", resp.Status)
 	}
 	var st Stats
@@ -165,8 +212,9 @@ func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 		var ch struct {
 			Choices []struct {
 				Delta struct {
-					Content   string `json:"content"`
-					Reasoning string `json:"reasoning_content"`
+					Content   string          `json:"content"`
+					Reasoning string          `json:"reasoning_content"`
+					Tools     json.RawMessage `json:"tool_calls"`
 				} `json:"delta"`
 				Finish string `json:"finish_reason"`
 			} `json:"choices"`
@@ -188,8 +236,12 @@ func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 			if c.Finish == "stop" {
 				stopped = true
 			}
-			if c.Finish == "length" && l.maxTok > 0 {
+			if c.Finish == "length" && l.p.MaxTokens > 0 {
 				st.Cut = true
+			}
+			if len(c.Delta.Tools) > 0 && l.p.OnTool != nil {
+				g.answered = true
+				l.p.OnTool(c.Delta.Tools)
 			}
 			if c.Delta.Reasoning == "" && c.Delta.Content == "" {
 				continue
@@ -201,6 +253,9 @@ func (l *Llama) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 				d(c.Delta.Reasoning, true)
 			}
 			if c.Delta.Content != "" {
+				if !g.answered { // sobra de quando o limite de raciocinio fecha a tag
+					c.Delta.Content = strings.TrimPrefix(c.Delta.Content, "</think>")
+				}
 				d(c.Delta.Content, false)
 			}
 		}
@@ -244,6 +299,7 @@ func (g *answerGuard) finish() {
 type Motor struct {
 	s    *chat.Session
 	seen int // mensagens da conversa que ja estao no cache do motor
+	stop []string
 }
 
 // OpenMotor abre o modelo no motor proprio, com o maior contexto que cabe
@@ -301,14 +357,21 @@ func (m *Motor) Send(ctx context.Context, hist []Msg, d Delta) (Stats, error) {
 			return Stats{}, err
 		}
 	}
-	g := &answerGuard{d: d}
+	gctx, halt := context.WithCancel(ctx)
+	defer halt()
+	cut := &stopper{d: d, stop: m.stop, hit: halt}
+	g := &answerGuard{d: cut.feed}
 	sp := &thinkSplit{d: g.feed, think: m.s.ThinkOpen()}
-	st, err := m.s.Send(ctx, last, sp.feed)
+	st, err := m.s.Send(gctx, last, sp.feed)
 	sp.flush()
 	if err == nil && ctx.Err() == nil {
 		g.finish()
 	}
+	cut.flush()
 	m.seen = len(hist) + 1
+	if cut.done {
+		m.seen = -1 // o cache tem mais texto do que a resposta: refaz na proxima
+	}
 	return Stats{TokS: st.GenTokS, Tokens: st.Tokens, Ctx: m.s.Pos(), Cut: st.Cut}, err
 }
 
@@ -348,20 +411,30 @@ func (m *Motor) replay(ctx context.Context, prev []Msg, budget int) error {
 	return nil
 }
 
+// ImageTokens e o maximo que uma imagem ja preparada ocupa na conversa (um
+// token a cada 32x32 pontos, nas IAs que mais gastam).
+const ImageTokens = picture.MaxPixels / (32 * 32)
+
 // Trim tira as mensagens mais antigas ate a conversa caber em uns 3/4 do
-// contexto (conta uns 3 caracteres por token, por seguranca), sempre
-// mantendo a ultima mensagem.
+// contexto (conta uns 3 caracteres por token, por seguranca, e cada imagem
+// pelo maximo de tokens dela), sempre mantendo as instrucoes de sistema do
+// comeco e a ultima mensagem.
 func Trim(hist []Msg, ctxMax int) []Msg {
+	size := func(m Msg) int { return len(m.Content) + len(m.ToolCalls) + m.Images()*ImageTokens*3 }
 	budget := ctxMax * 3 / 4 * 3
+	if len(hist) > 1 && hist[0].Role == "system" {
+		rest := Trim(hist[1:], max(0, ctxMax-size(hist[0])*4/9)) // o que sobra do budget
+		return append([]Msg{hist[0]}, rest...)
+	}
 	total := 0
 	for _, h := range hist {
-		total += len(h.Content)
+		total += size(h)
 	}
 	for len(hist) > 1 && total > budget {
-		total -= len(hist[0].Content)
+		total -= size(hist[0])
 		hist = hist[1:]
 	}
-	for len(hist) > 1 && hist[0].Role == "assistant" {
+	for len(hist) > 1 && hist[0].Role != "user" {
 		hist = hist[1:] // comeca sempre por uma pergunta
 	}
 	return hist
@@ -445,7 +518,7 @@ type Learner interface {
 }
 
 // SetMaxTokens limita a proxima resposta do llama.cpp (0 = sem limite).
-func (l *Llama) SetMaxTokens(n int) { l.maxTok = n }
+func (l *Llama) SetMaxTokens(n int) { l.p = Params{MaxTokens: n} }
 
 // SetMaxTokens limita a proxima resposta do motor (0 = sem limite).
-func (m *Motor) SetMaxTokens(n int) { m.s.MaxTokens = n }
+func (m *Motor) SetMaxTokens(n int) { m.SetParams(Params{MaxTokens: n}) }

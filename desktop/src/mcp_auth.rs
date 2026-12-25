@@ -78,7 +78,7 @@ fn now() -> i64 {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::net::web()
         .timeout_connect(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
         .user_agent("open-llms-app")

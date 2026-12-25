@@ -13,7 +13,8 @@ func TestAddEntryELista(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ = addEntry(b, Entry{ID: "y-q4_0", Label: "Y", Repo: "OpenWorld-lab/Y-GGUF", File: "y-q4_0.gguf"})
+	b, _ = addEntry(b, Entry{ID: "y-q4_0", Label: "Y", Repo: "OpenWorld-lab/Y-GGUF", File: "y-q4_0.gguf", Vision: "mmproj-F16.gguf", VisionGB: 0.5})
+	b, _ = addEntry(b, Entry{ID: "z", Repo: "a/z", File: "z.gguf", Vision: "../fora.gguf"})
 	b, _ = addEntry(b, Entry{ID: "x-q4_0", Label: "X novo", Repo: "OpenWorld-lab/X-GGUF", File: "x-q4_0.gguf", OwnMotor: true})
 	b, _ = addEntry(b, Entry{ID: "ruim", Repo: "a/b", File: "../fora.gguf"})
 
@@ -31,7 +32,10 @@ func TestAddEntryELista(t *testing.T) {
 			got = append(got, m)
 		}
 	}
-	if len(got) != 2 || got[0].Label != "X novo" || !got[0].OwnMotor || got[1].ID != "y-q4_0" {
+	if len(got) != 3 || got[0].Sees() || got[1].Vision != "mmproj-F16.gguf" || got[1].VisionGB != 0.5 || got[2].Sees() {
+		t.Fatalf("visao: %+v", got)
+	}
+	if got[0].Label != "X novo" || !got[0].OwnMotor || got[1].ID != "y-q4_0" {
 		t.Fatalf("lista: %+v", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, "catalogo.json")); err != nil {
