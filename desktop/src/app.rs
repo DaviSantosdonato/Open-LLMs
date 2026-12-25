@@ -624,6 +624,13 @@ impl App {
             Some("busca") => app.view = View::Search,
             Some("salvos") => app.view = View::Saved,
             Some("entrar") => app.account_open(false),
+            Some("planos") => app.account = account::Form::example(),
+            Some("conta-nuvem") => {
+                app.account = account::Form::example();
+                app.account.plans = false;
+                app.view = View::Settings;
+                app.section = Section::Account;
+            }
             Some("criar-conta") => app.account_open(true),
             Some("converter") => app.view = View::Convert,
             Some(t) if t.starts_with("treinar") => {
@@ -4248,6 +4255,7 @@ impl eframe::App for App {
         let p = self.pal();
         self.title_bar(ctx, &p);
         self.account_modal(ctx, &p);
+        self.plans_modal(ctx, &p);
         let show_side = self.sidebar_visible();
         if show_side {
             egui::SidePanel::left("side")

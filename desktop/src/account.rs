@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod plans;
+
 /// Id do provedor, como fica guardado no estado.
 pub const PROVIDER: &str = "openworld";
 /// O endereco publico do painel, quando existir. Vazio: a conta so aparece
@@ -40,6 +42,9 @@ pub struct Cloud {
     pub name: String,
     #[serde(default)]
     pub models: Vec<String>,
+    /// As assinaturas, como estavam da ultima vez: a chave sozinha nao as mostra.
+    #[serde(default)]
+    pub subs: Vec<Sub>,
 }
 
 impl Cloud {
@@ -76,6 +81,12 @@ pub enum Problem {
     /// O codigo que foi para o e-mail nao confere.
     BadMailCode,
     MailTaken,
+    /// O credito nao paga o plano.
+    NoCredit,
+    /// O plano saiu, ou a pessoa ja assinou quantas vezes podia.
+    PlanClosed,
+    /// O pedido de assinar saiu e a resposta nao chegou: pode ter valido.
+    Unsure,
     /// Precisa entrar de novo.
     Session,
     TooMany,
@@ -94,6 +105,9 @@ impl Problem {
             Problem::BadCode => "O código não foi aceito. Confira se copiou inteiro e se ele ainda não foi usado.",
             Problem::BadMailCode => "O código do e-mail não confere ou já venceu. Confira ou peça outro.",
             Problem::MailTaken => "Esse e-mail já tem uma conta. Entre com ela.",
+            Problem::NoCredit => "O seu crédito não é suficiente para este plano.",
+            Problem::PlanClosed => "Este plano não está mais disponível para a sua conta.",
+            Problem::Unsure => "A resposta não chegou, e o plano pode ter sido assinado. Antes de tentar de novo, saia da conta e entre outra vez para ver.",
             Problem::Session => "A entrada venceu. Entre de novo.",
             Problem::TooMany => "Muitas tentativas seguidas. Espere alguns minutos.",
             Problem::Unreachable(e) => return format!("O Open World não respondeu. ({e})"),
@@ -103,19 +117,99 @@ impl Problem {
     }
 }
 
+/// Como o painel conta e mostra o dinheiro.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coin {
+    /// Quantas unidades fazem um dolar.
+    per_dollar: f64,
+    /// Quantos reais fazem um dolar, quando o painel mostra tudo em reais.
+    reais: Option<f64>,
+}
+
+impl Coin {
+    fn of(status: &Value) -> Coin {
+        let number = |k: &str| status[k].as_f64().filter(|n| *n > 0.0);
+        let custom =
+            status["quota_display_type"] == "CUSTOM" && status["custom_currency_symbol"] == "R$";
+        Coin {
+            per_dollar: number("quota_per_unit").unwrap_or(500_000.0),
+            reais: number("custom_currency_exchange_rate").filter(|_| custom),
+        }
+    }
+
+    /// "R$ 1,50"; valor pequeno mostra as casas que dizem alguma coisa.
+    fn show(&self, units: i64) -> String {
+        let (sign, rate) = self.reais.map_or(("US$", 1.0), |r| ("R$", r));
+        let v = units as f64 / self.per_dollar * rate;
+        let s = if v != 0.0 && v.abs() < 0.01 {
+            format!("{v:.6}")
+        } else {
+            format!("{v:.2}")
+        };
+        format!("{sign} {}", s.replace('.', ","))
+    }
+}
+
 /// O credito, na unidade do painel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Credit {
     pub left: i64,
     pub used: i64,
-    /// Quantas unidades fazem um dolar.
-    pub per_dollar: f64,
+    pub coin: Coin,
 }
 
 impl Credit {
     fn money(&self, units: i64) -> String {
-        money(units as f64 / self.per_dollar)
+        self.coin.show(units)
     }
+}
+
+/// Um plano a venda. Paga-se com o credito da conta.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    id: i64,
+    name: String,
+    line: String,
+    /// Na unidade do painel, como o credito.
+    price: i64,
+    /// Quanto da para usar; 0 e sem limite.
+    amount: i64,
+    lasts: String,
+}
+
+/// Uma assinatura da pessoa.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Sub {
+    pub name: String,
+    pub amount: i64,
+    pub used: i64,
+    /// Quando acaba, em segundos desde 1970.
+    pub until: i64,
+}
+
+impl Sub {
+    /// Quantos dias faltam, contando o de hoje; 0 e que ja acabou.
+    fn days(&self) -> i64 {
+        (self.until - chrono::Utc::now().timestamp() + 86_399).max(0) / 86_400
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plans {
+    sale: Vec<Plan>,
+    mine: Vec<Sub>,
+}
+
+fn lasts(p: &Value) -> String {
+    let n = p["duration_value"].as_i64().unwrap_or(0);
+    let (one, many) = match p["duration_unit"].as_str() {
+        Some("month") => ("mês", "meses"),
+        Some("year") => ("ano", "anos"),
+        Some("day") => ("dia", "dias"),
+        Some("hour") => ("hora", "horas"),
+        _ => return String::new(),
+    };
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// So existe na memoria (sem Debug, para o token nao ir parar num log).
@@ -139,6 +233,7 @@ pub struct Entered {
     /// Quem entra colando uma chave nao tem entrada para resgatar codigos.
     pub session: Option<Session>,
     pub credit: Option<Credit>,
+    pub plans: Option<Plans>,
 }
 
 /// So https, ou este PC: a senha e a chave nunca vao abertas pela rede.
@@ -247,8 +342,55 @@ impl Panel {
         Ok(Credit {
             left,
             used: user["total_used"].as_i64().unwrap_or(0),
-            per_dollar: per_dollar(&self.status()?),
+            coin: Coin::of(&self.status()?),
         })
+    }
+
+    /// Os planos a venda e as assinaturas da pessoa: pede a entrada da conta.
+    fn plans(&self, token: &str, coin: &Coin) -> Result<Plans, Problem> {
+        let list = self.ask("GET", "/api/subscription/plans", token, None)?;
+        let own = self.ask("GET", "/api/subscription/self", token, None)?;
+        let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let sale: Vec<Plan> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["plan"])
+            .filter(|p| p["allow_balance_pay"] != false)
+            .filter_map(|p| {
+                Some(Plan {
+                    id: p["id"].as_i64()?,
+                    name: text(&p["title"]),
+                    line: text(&p["subtitle"]),
+                    price: (p["price_amount"].as_f64()? * coin.per_dollar).ceil() as i64,
+                    amount: p["total_amount"].as_i64()?,
+                    lasts: lasts(p),
+                })
+            })
+            .collect();
+        let name = |id: &Value| {
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["plan"]["id"] == *id)
+                .map(|p| text(&p["plan"]["title"]))
+                .unwrap_or_default()
+        };
+        let mine = own["subscriptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| &s["subscription"])
+            .filter_map(|s| {
+                Some(Sub {
+                    name: name(&s["plan_id"]),
+                    amount: s["amount_total"].as_i64()?,
+                    used: s["amount_used"].as_i64()?,
+                    until: s["end_time"].as_i64()?,
+                })
+            })
+            .collect();
+        Ok(Plans { sale, mine })
     }
 
     /// Se o servidor tem a pagina que traz o login do navegador de volta para o app.
@@ -269,12 +411,14 @@ impl Panel {
             .ok_or(Problem::OnSite)?
             .to_string();
         let key = self.app_key(&token)?;
+        let coin = Coin::of(&self.status()?);
         let user = &v["user"];
         let text = |k: &str| user[k].as_str().filter(|t| !t.is_empty());
         Ok(Entered {
             name: text("email").or(text("username")).unwrap_or("").into(),
             // entrou; se a lista falhar agora, "Atualizar" busca de novo
             models: self.models(&key).unwrap_or_default(),
+            plans: self.plans(&token, &coin).ok(),
             key,
             session: Some(Session {
                 token,
@@ -283,7 +427,7 @@ impl Panel {
             credit: Some(Credit {
                 left: user["quota"].as_i64().unwrap_or(0),
                 used: user["used_quota"].as_i64().unwrap_or(0),
-                per_dollar: per_dollar(&self.status()?),
+                coin,
             }),
             url: self.url,
         })
@@ -343,6 +487,13 @@ fn problem(v: &Value, code: u16) -> Problem {
         s if s.contains("registration has been disabled") => Problem::Closed,
         s if s.contains("confirm compliance terms") => Problem::NoCodes,
         s if s.starts_with("Redemption failed") => Problem::BadCode,
+        s if s.starts_with("Insufficient balance") => Problem::NoCredit,
+        s if s.starts_with("Purchase limit for this plan")
+            || s.starts_with("Subscription plan is not enabled")
+            || s.starts_with("This plan does not allow balance") =>
+        {
+            Problem::PlanClosed
+        }
         "" => Problem::Said(format!("O painel respondeu {code}.")),
         _ => Problem::Said(
             v["message"]
@@ -353,13 +504,6 @@ fn problem(v: &Value, code: u16) -> Problem {
                 .collect(),
         ),
     }
-}
-
-fn per_dollar(status: &Value) -> f64 {
-    status["quota_per_unit"]
-        .as_f64()
-        .filter(|n| *n > 0.0)
-        .unwrap_or(500_000.0)
 }
 
 /// O que o painel aceita, para a tela so mostrar o que funciona.
@@ -561,6 +705,7 @@ fn enter_by_key(url: &str, key: &str) -> Result<Entered, Problem> {
         models,
         session: None,
         credit: p.credit(key).ok(),
+        plans: None,
         url: p.url,
     })
 }
@@ -580,6 +725,25 @@ fn redeem(url: &str, session: &Session, code: &str) -> Result<i64, Problem> {
         .ok_or_else(|| Problem::Said("O painel não disse quanto entrou.".into()))
 }
 
+/// Assina um plano com o credito da conta. `None`: assinou, e a lista nova nao veio.
+fn subscribe(url: &str, session: &Session, id: i64, coin: &Coin) -> Result<Option<Plans>, Problem> {
+    if !session.alive() {
+        return Err(Problem::Session);
+    }
+    let p = Panel::new(url)?;
+    p.ask(
+        "POST",
+        "/api/subscription/balance/pay",
+        &session.token,
+        Some(json!({"plan_id": id})),
+    )
+    .map_err(|e| match e {
+        Problem::Unreachable(_) => Problem::Unsure,
+        e => e,
+    })?;
+    Ok(p.plans(&session.token, coin).ok())
+}
+
 /// Troca o erro da conversa na nuvem por um que diz o que fazer.
 pub fn chat_error(e: String) -> String {
     let l = e.to_lowercase();
@@ -588,22 +752,12 @@ pub fn chat_error(e: String) -> String {
             .iter()
             .any(|w| l.contains(w));
     if over {
-        "O crédito da sua conta Open World acabou. Resgate um código em Configurações > Conta, ou escolha uma IA deste PC, que é grátis.".into()
+        "O crédito da sua conta Open World acabou. Assine um plano ou resgate um código em Configurações > Conta, ou escolha uma IA deste PC, que é grátis.".into()
     } else if l.starts_with("o servidor respondeu 401") {
         "O Open World não aceitou mais a chave deste app. Saia e entre de novo em Configurações > Conta.".into()
     } else {
         e
     }
-}
-
-/// "US$ 1,50"; valor pequeno mostra as casas que dizem alguma coisa.
-fn money(dollars: f64) -> String {
-    let s = if dollars != 0.0 && dollars.abs() < 0.01 {
-        format!("{dollars:.6}")
-    } else {
-        format!("{dollars:.2}")
-    };
-    format!("US$ {}", s.replace('.', ","))
 }
 
 // ---------- onde a chave fica ----------
@@ -694,8 +848,10 @@ pub enum Told {
     Door(Result<Door, Problem>),
     MailSent(Result<(), Problem>),
     Entered(Result<Entered, Problem>),
-    Fresh(Result<(Vec<String>, Credit), Problem>),
+    Fresh(Result<(Vec<String>, Credit, Option<Plans>), Problem>),
     Redeemed(Result<i64, Problem>),
+    /// O plano pedido e o que veio.
+    Subscribed(Plan, Result<Option<Plans>, Problem>),
 }
 
 /// O que a tela da conta tem na mao; nada daqui vai para o disco.
@@ -719,6 +875,13 @@ pub struct Form {
     key: String,
     session: Option<Session>,
     credit: Option<Credit>,
+    sale: Vec<Plan>,
+    /// O plano que espera a pessoa confirmar.
+    confirm: Option<i64>,
+    /// A janela dos planos esta aberta.
+    pub plans: bool,
+    /// Entrando para ver os planos.
+    then_plans: bool,
     asked: Option<Instant>,
     busy: bool,
     /// Esperando o navegador; ligado, desiste.
@@ -794,6 +957,7 @@ impl App {
         let f = &mut self.account;
         f.drop_browser();
         f.open = false;
+        f.then_plans = false;
         f.password.clear();
         f.key.clear();
         f.clean();
@@ -892,6 +1056,19 @@ impl App {
         }
     }
 
+    fn account_subscribe(&mut self, plan: Plan) {
+        let f = &mut self.account;
+        let (Some(c), Some(s), Some(cr)) = (&self.st.cloud, f.session.clone(), f.credit) else {
+            return;
+        };
+        f.confirm = None;
+        let url = c.url.clone();
+        self.account_ask(move || {
+            let got = subscribe(&url, &s, plan.id, &cr.coin);
+            Told::Subscribed(plan, got)
+        });
+    }
+
     pub fn account_refresh(&mut self) {
         let Some(url) = self.st.cloud.as_ref().map(|c| c.url.clone()) else {
             return;
@@ -900,11 +1077,14 @@ impl App {
             return;
         }
         self.account.asked = Some(Instant::now());
+        let session = self.account.session.clone().filter(|s| s.alive());
         self.account_ask(move || {
             Told::Fresh((|| {
                 let key = key().ok_or(Problem::Session)?;
                 let p = Panel::new(&url)?;
-                Ok((p.models(&key)?, p.credit(&key)?))
+                let credit = p.credit(&key)?;
+                let plans = session.and_then(|s| p.plans(&s.token, &credit.coin).ok());
+                Ok((p.models(&key)?, credit, plans))
             })())
         });
     }
@@ -949,7 +1129,11 @@ impl App {
                     f.error = format!("O cofre de senhas do sistema não guardou a chave: {e}");
                     return;
                 }
+                let plans = e.plans.unwrap_or_default();
                 *f = Form {
+                    // com a chave so, nao ha entrada para comprar
+                    plans: f.then_plans && e.session.is_some(),
+                    sale: plans.sale,
                     session: e.session,
                     credit: e.credit,
                     asked: Some(Instant::now()),
@@ -959,15 +1143,25 @@ impl App {
                     url: e.url,
                     name: e.name,
                     models: e.models,
+                    subs: plans.mine,
                 });
                 self.st.save();
             }
-            Told::Fresh(Ok((models, credit))) => {
+            Told::Fresh(Ok((models, credit, plans))) => {
                 f.credit = Some(credit);
                 if let Some(c) = &mut self.st.cloud {
                     c.models = models;
                 }
+                self.account_plans(plans);
             }
+            Told::Subscribed(plan, Ok(plans)) => {
+                if let Some(c) = &mut f.credit {
+                    c.left -= plan.price;
+                }
+                f.good = format!("Pronto! Você assinou o plano {}.", plan.name);
+                self.account_plans(plans);
+            }
+            Told::Subscribed(_, Err(p)) => f.fail(p),
             Told::Redeemed(Ok(units)) => {
                 f.code.clear();
                 if let Some(c) = &mut f.credit {
@@ -979,6 +1173,15 @@ impl App {
             }
             Told::Entered(Err(p)) | Told::Fresh(Err(p)) | Told::Redeemed(Err(p)) => f.fail(p),
         }
+    }
+
+    fn account_plans(&mut self, plans: Option<Plans>) {
+        let (Some(new), Some(c)) = (plans, &mut self.st.cloud) else {
+            return;
+        };
+        self.account.sale = new.sale;
+        c.subs = new.mine;
+        self.st.save();
     }
 
     /// O cartao da conta, em Configuracoes > Conta.
@@ -1010,18 +1213,18 @@ impl App {
             Some(c) => self.account_in(ui, p, &c),
         }
         let f = &self.account;
-        if f.busy && !f.open {
+        if f.busy && !f.open && !f.plans {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.spinner();
                 small(ui, "Conectando…");
             });
         }
-        if !f.error.is_empty() && !f.open {
+        if !f.error.is_empty() && !f.open && !f.plans {
             ui.add_space(6.0);
             ui.label(RichText::new(&f.error).color(p.danger_ink).size(13.0));
         }
-        if !f.good.is_empty() {
+        if !f.good.is_empty() && !f.plans {
             ui.add_space(6.0);
             ui.label(RichText::new(&f.good).color(p.ok_ink).size(13.0));
         }
@@ -1043,30 +1246,21 @@ impl App {
             format!("Você entrou como {}.", c.name)
         };
         ui.label(RichText::new(who).color(p.text));
-        if let Some(cr) = self.account.credit {
-            ui.label(
-                RichText::new(format!("Crédito: {}", cr.money(cr.left)))
-                    .font(theme::strong(20.0))
-                    .color(p.text_strong),
-            );
-            ui.label(
-                RichText::new(format!("Já usado: {}", cr.money(cr.used)))
-                    .color(p.text3)
-                    .size(12.5),
-            );
-        }
+        ui.add_space(10.0);
+        self.account_tiles(ui, p, c);
         ui.add_space(8.0);
         let f = &self.account;
-        let live = f.session.as_ref().is_some_and(|s| s.alive());
         let stale = f.asked.is_none_or(|a| a.elapsed() > FRESH);
         let busy = f.busy;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if theme::primary_button(ui, p, "Ver planos", !busy).clicked() {
+                self.plans_open();
+            }
+            if theme::ghost_button(ui, p, "Resgatar código", !busy).clicked() {
+                self.plans_open();
+            }
             if theme::ghost_button(ui, p, "Atualizar", !busy && stale).clicked() {
                 self.account_refresh();
-            }
-            // resgatar pede a entrada da conta, que dura pouco: abre a janela de novo
-            if !live && theme::ghost_button(ui, p, "Resgatar um código", !busy).clicked() {
-                self.account_open(false);
             }
             if theme::ghost_button(ui, p, "Sair da conta", !busy).clicked() {
                 self.account_leave();
@@ -1074,15 +1268,6 @@ impl App {
         });
         if self.st.cloud.is_none() {
             return;
-        }
-        if live {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let r = field(ui, &mut self.account.code, "Código de crédito");
-                if theme::primary_button(ui, p, "Resgatar", !busy).clicked() || entered(ui, &r) {
-                    self.account_redeem();
-                }
-            });
         }
         ui.add_space(14.0);
         ui.label(
@@ -1184,7 +1369,7 @@ impl App {
             );
             ui.add_space(2.0);
             let sub = if again {
-                "Para resgatar o código, entre de novo."
+                "Para assinar ou resgatar um código, entre de novo."
             } else {
                 "IAs grandes na nuvem, com crédito.\nAs do seu PC continuam grátis."
             };
@@ -1498,15 +1683,6 @@ fn message(ui: &mut egui::Ui, text: &str, ink: Color32, fill: Color32) {
         });
 }
 
-fn field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
-    ui.add(
-        egui::TextEdit::singleline(text)
-            .hint_text(hint)
-            .margin(theme::FIELD)
-            .desired_width(320.0),
-    )
-}
-
 fn entered(ui: &egui::Ui, r: &egui::Response) -> bool {
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
@@ -1536,9 +1712,12 @@ mod tests {
             Problem::Taken
         );
         assert_eq!(said("Outra"), Problem::Said("traduzida".into()));
-        assert_eq!(money(1.5), "US$ 1,50");
-        assert_eq!(money(0.000008), "US$ 0,000008");
-        assert_eq!(money(0.0), "US$ 0,00");
+        let coin = Coin::of(&json!({}));
+        assert_eq!(coin.show(750_000), "US$ 1,50");
+        assert_eq!(coin.show(4), "US$ 0,000008");
+        assert_eq!(coin.show(0), "US$ 0,00");
+        let reais = json!({"quota_display_type": "CUSTOM", "custom_currency_symbol": "R$", "custom_currency_exchange_rate": 5.5});
+        assert_eq!(Coin::of(&reais).show(500_000), "R$ 5,50");
         assert!(
             chat_error("O servidor respondeu 403: Insufficient user quota".into())
                 .contains("acabou")
@@ -1560,7 +1739,7 @@ mod tests {
         let log = Arc::new(Mutex::new(Vec::new()));
         let seen = log.clone();
         std::thread::spawn(move || {
-            let mut made = false;
+            let (mut made, mut signed) = (false, false);
             for s in srv.incoming() {
                 let mut s = s.unwrap();
                 let mut r = BufReader::new(s.try_clone().unwrap());
@@ -1640,6 +1819,27 @@ mod tests {
                     "POST /api/user/topup" if session => {
                         no("Redemption failed, please try again later")
                     }
+                    "GET /api/subscription/plans" if session => ok(json!([
+                        {"plan": {"id": 2, "title": "Plus", "subtitle": "Todo dia", "price_amount": 1.0, "total_amount": 600_000, "duration_unit": "month", "duration_value": 1, "allow_balance_pay": true}},
+                        {"plan": {"id": 3, "title": "Pro", "price_amount": 9.0, "total_amount": 6_000_000, "duration_unit": "month", "duration_value": 1}},
+                        {"plan": {"id": 4, "title": "So no site", "price_amount": 1.0, "total_amount": 1, "allow_balance_pay": false}},
+                    ])),
+                    "GET /api/subscription/self" if session => {
+                        ok(json!({"subscriptions": if signed {
+                        json!([{"subscription": {"plan_id": 2, "amount_total": 600_000, "amount_used": 100_000, "end_time": chrono::Utc::now().timestamp() + 30 * 86_400}}])
+                    } else { json!([]) }}))
+                    }
+                    "POST /api/subscription/balance/pay" if session => {
+                        match b["plan_id"].as_i64() {
+                            Some(2) => {
+                                signed = true;
+                                ok(Value::Null)
+                            }
+                            Some(5) => continue, // some sem responder
+                            Some(3) => no("Insufficient balance"),
+                            _ => no("Subscription plan is not enabled"),
+                        }
+                    }
                     _ => (401, json!({"success": false})),
                 };
                 let t = v.to_string();
@@ -1674,6 +1874,34 @@ mod tests {
         let k = enter_by_key(&url, "sk-abc").ok().unwrap();
         assert!(k.session.is_none() && k.credit.unwrap().left == 500_000);
         assert!(matches!(enter_by_key(&url, "sk-x"), Err(Problem::Said(_))));
+    }
+
+    #[test]
+    fn assina_um_plano_com_o_credito() {
+        let (url, _) = fake(json!({}));
+        let e = enter(&url, "davi", "segredo123", None).ok().unwrap();
+        let (s, coin, plans) = (e.session.unwrap(), e.credit.unwrap().coin, e.plans.unwrap());
+        assert!(plans.mine.is_empty());
+        let names: Vec<_> = plans.sale.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Plus", "Pro"], "so o que da para pagar com credito");
+        let plus = &plans.sale[0];
+        assert_eq!(
+            (plus.price, plus.amount, plus.lasts.as_str()),
+            (500_000, 600_000, "1 mês")
+        );
+
+        let buy = |id| subscribe(&url, &s, id, &coin);
+        assert_eq!(buy(3), Err(Problem::NoCredit));
+        assert_eq!(buy(9), Err(Problem::PlanClosed));
+        assert_eq!(buy(5), Err(Problem::Unsure), "pode ter valido");
+        let mine = buy(2).unwrap().unwrap().mine;
+        assert_eq!((mine[0].name.as_str(), mine[0].used), ("Plus", 100_000));
+        assert_eq!(mine[0].days(), 30);
+        let old = Sub {
+            until: 1,
+            ..mine[0].clone()
+        };
+        assert_eq!(old.days(), 0);
     }
 
     #[test]
@@ -1795,6 +2023,8 @@ mod tests {
         );
         let k = enter_by_key(&url, &e.key).unwrap_or_else(|p| panic!("{p:?}"));
         assert_eq!(k.models, e.models);
+        assert!(e.plans.is_some(), "o painel nao mostrou os planos");
+        println!("Planos: {:?}", e.plans);
         println!(
             "IAs: {:?} credito: {:?} chave lida: {:?}",
             e.models, e.credit, k.credit
