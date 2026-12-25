@@ -378,7 +378,7 @@ Ou baixe direto: [**app de janela**](https://gitlab.com/openworld-lab-group/Open
 
 **Linux e Mac**: os arquivos ainda não estão no GitLab. Por enquanto, [compile você mesmo](#compilar).
 
-> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O projeto mudou para o GitLab, e só a partir da 1.0.7 o programa procura atualizações aqui.
+> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O GitHub do projeto está fora do ar por enquanto, e só a partir da 1.0.7 o programa também procura atualizações no GitLab.
 
 O instalador põe o `open-llms` (terminal) e o app de janela; o app ganha atalho no Menu Iniciar e na área de trabalho. Depois, abra o app pelo atalho ou um terminal novo e digite `open-llms`. Se preferir, baixe os executáveis direto na página de [releases](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases).
 
