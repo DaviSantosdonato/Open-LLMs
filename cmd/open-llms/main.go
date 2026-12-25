@@ -380,7 +380,7 @@ func publish(out, dir, name, id, q, srcRepo string) error {
 	} else {
 		card += "Conversão para GGUF, "
 	}
-	card += "feita com o conversor do [Open-LLMs](https://github.com/OpenWorld-lab/Open-LLMs). " +
+	card += "feita com o conversor do [Open-LLMs](https://gitlab.com/openworld-lab-group/Open-LLMs). " +
 		"Os pesos são os do modelo original; a licença e os créditos são os dele.\n\n" +
 		"Para usar: instale o Open-LLMs e escolha a IA no seletor (Ctrl+P), no grupo " + catalog.RemoteFamily + ".\n"
 	err = convert.Publish(convert.PublishOptions{
@@ -398,7 +398,7 @@ func publish(out, dir, name, id, q, srcRepo string) error {
 		File: filepath.Base(out), SizeGB: math.Round(float64(st.Size())/(1<<30)*10) / 10,
 		Strong: "Convertida pela comunidade a partir de " + cmp.Or(srcRepo, name) + ".", OwnMotor: catalog.MotorFile(out),
 	}
-	if err := catalog.AddToGitHub(e); err != nil {
+	if err := catalog.AddToGitLab(e); err != nil {
 		b, _ := json.MarshalIndent(e, "    ", "  ")
 		fmt.Printf("Nao consegui colocar na lista sozinho (%v).\nAbra %s e acrescente dentro de \"modelos\":\n    %s\n",
 			err, catalog.EditURL, b)

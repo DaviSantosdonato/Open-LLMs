@@ -311,7 +311,7 @@ open-llms hf-login                                   # uma vez: chave de escrita
 open-llms converter Qwen/Qwen2.5-1.5B-Instruct --publicar
 ```
 
-Converte, sobe para `Openworld-lab/<modelo>-GGUF` (com a licença e os créditos do original) e acrescenta a IA em `catalogo.json` pelo `gh` (GitHub CLI). Exige ser membro da Openworld-lab e ter permissão no repositório.
+Converte, sobe para `Openworld-lab/<modelo>-GGUF` (com a licença e os créditos do original) e acrescenta a IA em `catalogo.json` pelo `glab` (GitLab CLI). Exige ser membro da Openworld-lab e ter permissão no repositório.
 
 </details>
 
@@ -378,11 +378,11 @@ Ou baixe direto: [**app de janela**](https://gitlab.com/openworld-lab-group/Open
 
 **Linux e Mac**: os arquivos ainda não estão no GitLab. Por enquanto, [compile você mesmo](#compilar).
 
-> **Atualização automática parada por enquanto.** O projeto está de mudança para o GitLab, e a versão 1.0.6 ainda procura atualizações no GitHub. Quando sair uma versão nova, rode o instalador de novo.
+> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O projeto mudou para o GitLab, e só a partir da 1.0.7 o programa procura atualizações aqui.
 
 O instalador põe o `open-llms` (terminal) e o app de janela; o app ganha atalho no Menu Iniciar e na área de trabalho. Depois, abra o app pelo atalho ou um terminal novo e digite `open-llms`. Se preferir, baixe os executáveis direto na página de [releases](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases).
 
-Como a atualização automática funciona, quando está ativa: o `open-llms` confere ao abrir; o app confere ao abrir e a cada minuto. Se tiver versão nova, baixa, confere o SHA256 e troca o executável; rodar o instalador de novo também deixa tudo na última versão. Para atualizar na hora, use `open-llms atualizar`. Para desligar a atualização automática, defina `OPEN_LLMS_NO_UPDATE=1`.
+Depois disso, o programa se atualiza sozinho. O `open-llms` confere ao abrir; o app confere ao abrir e a cada minuto. Se tiver versão nova, baixa, confere o SHA256 e troca o executável; rodar o instalador de novo também deixa tudo na última versão. Para atualizar na hora, use `open-llms atualizar`. Para desligar a atualização automática, defina `OPEN_LLMS_NO_UPDATE=1`.
 
 ## Compilar
 

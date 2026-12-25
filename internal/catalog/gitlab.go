@@ -4,35 +4,36 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"strings"
 )
 
-// GitHubRepo e onde fica catalogo.json.
-var GitHubRepo = "OpenWorld-lab/Open-LLMs"
+// GitLabRepo e onde fica catalogo.json.
+var GitLabRepo = "openworld-lab-group/Open-LLMs"
 
 // EditURL e a pagina para editar a lista pelo navegador.
-var EditURL = "https://github.com/" + GitHubRepo + "/edit/main/catalogo.json"
+var EditURL = "https://gitlab.com/" + GitLabRepo + "/-/edit/main/catalogo.json"
 
-// AddToGitHub acrescenta (ou troca, se o id ja existe) uma IA em catalogo.json
-// direto no GitHub, usando o gh de quem tem permissao no repositorio.
-func AddToGitHub(e Entry) error {
-	if _, err := exec.LookPath("gh"); err != nil {
-		return fmt.Errorf("o gh (GitHub CLI) nao esta instalado")
+// AddToGitLab acrescenta (ou troca, se o id ja existe) uma IA em catalogo.json
+// direto no GitLab, usando o glab de quem tem permissao no projeto.
+func AddToGitLab(e Entry) error {
+	if _, err := exec.LookPath("glab"); err != nil {
+		return fmt.Errorf("o glab (GitLab CLI) nao esta instalado")
 	}
-	api := "repos/" + GitHubRepo + "/contents/catalogo.json"
-	out, err := exec.Command("gh", "api", api).Output()
+	api := "projects/" + url.PathEscape(GitLabRepo) + "/repository/files/catalogo.json"
+	out, err := exec.Command("glab", "api", "--hostname", "gitlab.com", api+"?ref=main").Output()
 	if err != nil {
 		return fmt.Errorf("ler a lista: %w", err)
 	}
 	var cur struct {
-		SHA     string `json:"sha"`
+		Last    string `json:"last_commit_id"`
 		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(out, &cur); err != nil {
 		return err
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(cur.Content, "\n", ""))
+	raw, err := base64.StdEncoding.DecodeString(cur.Content)
 	if err != nil {
 		return err
 	}
@@ -41,12 +42,14 @@ func AddToGitHub(e Entry) error {
 		return err
 	}
 	body, _ := json.Marshal(map[string]string{
-		"message": "Catalogo: " + e.Label,
-		"content": base64.StdEncoding.EncodeToString(b),
-		"sha":     cur.SHA,
-		"branch":  "main",
+		"branch":         "main",
+		"commit_message": "Catalogo: " + e.Label,
+		"content":        base64.StdEncoding.EncodeToString(b),
+		"encoding":       "base64",
+		"last_commit_id": cur.Last, // recusa se alguem mudou a lista no meio
 	})
-	cmd := exec.Command("gh", "api", "-X", "PUT", api, "--input", "-")
+	cmd := exec.Command("glab", "api", "--hostname", "gitlab.com", "--method", "PUT", api,
+		"--header", "Content-Type: application/json", "--input", "-")
 	cmd.Stdin = strings.NewReader(string(body))
 	if msg, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("gravar a lista: %s", strings.TrimSpace(string(msg)))

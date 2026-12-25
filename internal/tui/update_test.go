@@ -17,7 +17,7 @@ func TestConfereDeNovo(t *testing.T) {
 	var tag atomic.Value
 	tag.Store("v0.3.0")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/"+update.Repo+"/releases/tag/"+tag.Load().(string), http.StatusFound)
+		http.Redirect(w, r, "/"+update.Repo+"/-/releases/"+tag.Load().(string), http.StatusFound)
 	}))
 	defer srv.Close()
 	oldBase, oldEvery := update.Base, updEvery

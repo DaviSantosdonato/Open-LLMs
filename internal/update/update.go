@@ -1,5 +1,5 @@
 // Package update mantem o executavel do open-llms na ultima versao publicada
-// no GitHub: confere a versao, baixa o executavel do sistema, confere o
+// no GitLab: confere a versao, baixa o executavel do sistema, confere o
 // SHA256 e troca o arquivo. A versao nova vale na proxima vez que abrir.
 package update
 
@@ -22,10 +22,10 @@ import (
 )
 
 // Repo e o repositorio de onde vem as versoes.
-var Repo = "OpenWorld-lab/Open-LLMs"
+var Repo = "openworld-lab-group/Open-LLMs"
 
-// Base e o endereco do GitHub (trocado nos testes).
-var Base = "https://github.com"
+// Base e o endereco do GitLab (trocado nos testes).
+var Base = "https://gitlab.com"
 
 // Disabled diz se a atualizacao automatica esta desligada (OPEN_LLMS_NO_UPDATE=1).
 func Disabled() bool { return os.Getenv("OPEN_LLMS_NO_UPDATE") != "" }
@@ -40,13 +40,13 @@ func Asset() string {
 }
 
 // Latest devolve a tag da ultima versao (ex.: v0.6.1), lendo o redirecionamento
-// de /releases/latest (nao gasta o limite da API do GitHub).
+// de /releases/permalink/latest (nao gasta o limite da API do GitLab).
 func Latest() (string, error) {
 	c := &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequest("HEAD", Base+"/"+Repo+"/releases/latest", nil)
+	req, err := http.NewRequest("HEAD", Base+"/"+Repo+"/-/releases/permalink/latest", nil)
 	if err != nil {
 		return "", err
 	}
@@ -57,11 +57,15 @@ func Latest() (string, error) {
 	}
 	resp.Body.Close()
 	loc := resp.Header.Get("Location")
-	i := strings.LastIndex(loc, "/tag/")
+	i := strings.LastIndex(loc, "/-/releases/")
 	if i < 0 {
-		return "", fmt.Errorf("resposta inesperada do GitHub (%s)", resp.Status)
+		return "", fmt.Errorf("resposta inesperada do GitLab (%s)", resp.Status)
 	}
-	return loc[i+5:], nil
+	tag := loc[i+len("/-/releases/"):]
+	if _, err := Parse(tag); err != nil {
+		return "", fmt.Errorf("resposta inesperada do GitLab: %w", err)
+	}
+	return tag, nil
 }
 
 // Newer diz se a versao a e mais nova que b (formato vX.Y.Z).
@@ -146,7 +150,7 @@ func Exe() (string, error) {
 
 // Fetch baixa o arquivo name do release tag para dest, conferindo o SHA256.
 func Fetch(tag, name, dest string, prog fetch.Progress) error {
-	dl := Base + "/" + Repo + "/releases/download/" + tag + "/"
+	dl := Base + "/" + Repo + "/-/releases/" + tag + "/downloads/"
 	want, err := sum(dl+"SHA256SUMS.txt", name)
 	if err != nil {
 		return err
