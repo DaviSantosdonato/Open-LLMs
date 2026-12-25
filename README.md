@@ -376,7 +376,13 @@ irm https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.ps1 | ie
 
 Ou baixe direto: [**app de janela**](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-app-windows-amd64.exe) ou [programa do terminal](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-windows-amd64.exe) (Windows de 64 bits).
 
-**Linux e Mac**: os arquivos ainda não estão no GitLab. Por enquanto, [compile você mesmo](#compilar).
+**Linux e Mac**:
+
+```bash
+curl -fsSL https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.sh | bash
+```
+
+No Mac vem só o programa do terminal, que ainda não testamos em um Mac de verdade. O app de janela para Mac, por enquanto, só [compilando](#compilar).
 
 > **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O GitHub do projeto está fora do ar por enquanto, e só a partir da 1.0.7 o programa também procura atualizações no GitLab.
 
