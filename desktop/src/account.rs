@@ -137,16 +137,14 @@ impl Coin {
         }
     }
 
-    /// "R$ 1,50"; valor pequeno mostra as casas que dizem alguma coisa.
+    /// "R$ 1,50"; menos de um centavo vira "< R$ 0,01", para nao parecer zero.
     fn show(&self, units: i64) -> String {
         let (sign, rate) = self.reais.map_or(("US$", 1.0), |r| ("R$", r));
         let v = units as f64 / self.per_dollar * rate;
-        let s = if v != 0.0 && v.abs() < 0.01 {
-            format!("{v:.6}")
-        } else {
-            format!("{v:.2}")
-        };
-        format!("{sign} {}", s.replace('.', ","))
+        if v > 0.0 && v < 0.01 {
+            return format!("< {sign} 0,01");
+        }
+        format!("{sign} {}", format!("{v:.2}").replace('.', ","))
     }
 }
 
@@ -1714,7 +1712,7 @@ mod tests {
         assert_eq!(said("Outra"), Problem::Said("traduzida".into()));
         let coin = Coin::of(&json!({}));
         assert_eq!(coin.show(750_000), "US$ 1,50");
-        assert_eq!(coin.show(4), "US$ 0,000008");
+        assert_eq!(coin.show(4), "< US$ 0,01");
         assert_eq!(coin.show(0), "US$ 0,00");
         let reais = json!({"quota_display_type": "CUSTOM", "custom_currency_symbol": "R$", "custom_currency_exchange_rate": 5.5});
         assert_eq!(Coin::of(&reais).show(500_000), "R$ 5,50");
@@ -2053,6 +2051,76 @@ mod tests {
             _ => {}
         });
         println!("conversa: {}", out.join(""));
+    }
+
+    /// Uma compra inteira num painel de teste: conta nova, codigo, plano, conversa e o
+    /// limite descendo. Pede OPEN_WORLD_PANEL, OPEN_WORLD_CODIGO (no valor do Plus) e um plano Plus.
+    #[test]
+    #[ignore]
+    fn compra_de_verdade() {
+        let (url, code) = (
+            panel(),
+            std::env::var("OPEN_WORLD_CODIGO").expect("OPEN_WORLD_CODIGO"),
+        );
+        let name = format!("t{}", chrono::Utc::now().timestamp_millis());
+        let e = enter(&url, &name, "senha-de-teste-1", Some(none()))
+            .unwrap_or_else(|p| panic!("{p:?}"));
+        let (session, coin) = (e.session.unwrap(), e.credit.unwrap().coin);
+        let plans = e.plans.unwrap();
+        println!("planos: {:?}", plans.sale);
+        let plus = plans
+            .sale
+            .iter()
+            .find(|p| p.name == "Plus")
+            .expect("sem o plano Plus");
+        assert_eq!(
+            subscribe(&url, &session, plus.id, &coin).err(),
+            Some(Problem::NoCredit)
+        );
+
+        let added = redeem(&url, &session, &code).unwrap_or_else(|p| panic!("{p:?}"));
+        println!("codigo: {}", coin.show(added));
+        assert!(
+            redeem(&url, &session, &code).is_err(),
+            "o mesmo codigo valeu duas vezes"
+        );
+        let mine = subscribe(&url, &session, plus.id, &coin).unwrap_or_else(|p| panic!("{p:?}"));
+        println!("assinado: {:?}", mine.unwrap().mine);
+        let p = Panel::new(&url).unwrap();
+        let wallet = p.credit(&e.key).unwrap().left;
+        println!("credito depois: {}", coin.show(wallet));
+        assert!(wallet < added && wallet >= 0);
+
+        let mut out = String::new();
+        let req = crate::llm::ChatRequest {
+            base_url: format!("{url}/v1"),
+            model: e.models[0].clone(),
+            system: "Responda curto.".into(),
+            messages: vec![crate::llm::ChatMsg::new("user", "Diga oi.")],
+            extra: None,
+            api_key: e.key.clone(),
+        };
+        crate::llm::stream_chat(req, Default::default(), |ev| match ev {
+            crate::llm::LlmEvent::Error(e) => panic!("{}", chat_error(e)),
+            crate::llm::LlmEvent::Delta(t) => out.push_str(&t),
+            _ => {}
+        });
+        println!("conversa: {out}");
+        // o painel acerta a conta logo depois da resposta
+        std::thread::sleep(Duration::from_secs(3));
+        let sub = p.plans(&session.token, &coin).unwrap().mine.remove(0);
+        println!(
+            "plano: usou {} de {}, {} dias",
+            coin.show(sub.used),
+            coin.show(sub.amount),
+            sub.days()
+        );
+        assert!(sub.used > 0, "a conversa nao saiu do plano");
+        assert_eq!(
+            p.credit(&e.key).unwrap().left,
+            wallet,
+            "a conversa saiu do credito"
+        );
     }
 
     /// O login do navegador com um servidor de verdade: escreve o endereco em
