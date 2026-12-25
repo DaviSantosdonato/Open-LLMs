@@ -914,6 +914,25 @@ impl Form {
     }
 }
 
+/// Enquanto nao ha painel publico, a conta so e anunciada: nada para clicar.
+pub fn soon_card(ui: &mut egui::Ui, p: &Palette) {
+    ui.set_width(ui.available_width());
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Conta Open World")
+                .font(theme::strong(15.0))
+                .color(p.text_strong),
+        );
+        theme::badge(ui, "EM BREVE", p.warn_ink, p.warn_subtle);
+    });
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Para usar IAs grandes na nuvem, com crédito. Estamos testando. As IAs deste PC continuam grátis e sem conta.")
+            .color(p.muted)
+            .size(13.0),
+    );
+}
+
 impl App {
     /// A conta aparece onde ha um painel, ou onde alguem ja entrou.
     pub fn account_offered(&self) -> bool {
