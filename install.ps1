@@ -1,11 +1,11 @@
 # Instala o Open-LLMs no Windows (o programa do terminal e o app de janela):
-#   irm https://raw.githubusercontent.com/OpenWorld-lab/Open-LLMs/main/install.ps1 | iex
-# Os dois se atualizam sozinhos depois: cada mudanca no codigo vira uma versao.
+#   irm https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
 $dir = if ($env:OPEN_LLMS_INSTALL_DIR) { $env:OPEN_LLMS_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\open-llms' }
-$base = 'https://github.com/OpenWorld-lab/Open-LLMs/releases/latest/download'
+$base = 'https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads'
+if ($arch -eq 'arm64') { throw 'O Open-LLMs para Windows ARM ainda nao esta no GitLab. Por enquanto, so Windows de 64 bits (x64).' }
 New-Item -ItemType Directory -Force $dir | Out-Null
 
 # Baixa para um arquivo novo e troca; funciona mesmo com o programa aberto.
