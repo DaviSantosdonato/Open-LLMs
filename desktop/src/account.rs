@@ -532,7 +532,7 @@ fn door(p: &Panel) -> Result<Door, Problem> {
         social.push(("github".into(), "GitHub".into()));
     }
     // o Google primeiro: e o que mais gente tem
-    social.sort_by_key(|(id, _)| (id != "google", id != "github"));
+    social.sort_by_key(|(id, _)| (id != "google", id != "github", id != "gitlab"));
     if !social.is_empty() && !p.has_bridge() {
         social.clear();
     }
@@ -934,16 +934,37 @@ impl App {
     pub fn account_open(&mut self, new: bool) {
         let nowhere = !self.account_offered();
         let f = &mut self.account;
-        if nowhere {
-            f.clean();
-            f.error = "O servidor das contas ainda não está no ar. Tente mais tarde.".into();
-            return;
-        }
         f.open = true;
         f.new = new;
         f.by_key = false;
         f.clean();
-        self.account_look();
+        if nowhere {
+            // a janela abre do mesmo jeito; o que se aperta nela avisa que ainda nao ha servidor
+            f.door = Some(Door {
+                email: true,
+                social: [
+                    ("google", "Google"),
+                    ("github", "GitHub"),
+                    ("gitlab", "GitLab"),
+                ]
+                .map(|(id, name)| (id.into(), name.into()))
+                .into(),
+                ..Default::default()
+            });
+        } else {
+            self.account_look();
+        }
+    }
+
+    /// Avisa que nao ha servidor com quem falar, quando nao ha.
+    fn account_nowhere(&mut self) -> bool {
+        let nowhere = self.account_panel().is_empty();
+        if nowhere {
+            self.account.clean();
+            self.account.error =
+                "O servidor das contas ainda não está no ar. Tente mais tarde.".into();
+        }
+        nowhere
     }
 
     fn account_look(&mut self) {
@@ -984,7 +1005,7 @@ impl App {
     }
 
     fn account_social(&mut self, login: String) {
-        if self.account.busy {
+        if self.account.busy || self.account_nowhere() {
             return;
         }
         let url = self.account_panel();
@@ -1004,6 +1025,9 @@ impl App {
     }
 
     fn account_enter(&mut self) {
+        if self.account_nowhere() {
+            return;
+        }
         let url = self.account_panel();
         let f = &mut self.account;
         let Some(d) = f.door.clone().filter(|_| !f.busy) else {
@@ -1558,10 +1582,10 @@ impl App {
                     f.clean();
                 }
             }
-            if d.email && !new && link(ui, p, "Esqueci a senha") {
+            if d.email && !new && !site.is_empty() && link(ui, p, "Esqueci a senha") {
                 crate::tools::open_external(&format!("{site}/forgot-password"));
             }
-            if !again && link(ui, p, "Tenho uma chave") {
+            if !again && !site.is_empty() && link(ui, p, "Tenho uma chave") {
                 f.by_key = true;
                 f.clean();
             }
@@ -1627,6 +1651,7 @@ fn wide(
         let at = Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(20.0, 20.0));
         let png: Option<(&[u8], Color32)> = match id {
             "google" => Some((include_bytes!("../assets/google.png"), Color32::WHITE)),
+            "gitlab" => Some((include_bytes!("../assets/gitlab.png"), Color32::WHITE)),
             // a marca do GitHub e de uma cor so: segue o texto
             "github" => Some((include_bytes!("../assets/github.png"), p.text_strong)),
             _ => None,
