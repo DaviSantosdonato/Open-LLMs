@@ -1161,6 +1161,7 @@ impl App {
                 }
                 let plans = e.plans.unwrap_or_default();
                 *f = Form {
+                    on_sale: f.on_sale,
                     // com a chave so, nao ha entrada para comprar
                     plans: f.then_plans && e.session.is_some(),
                     sale: plans.sale,
