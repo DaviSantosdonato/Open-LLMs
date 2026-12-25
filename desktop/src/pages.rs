@@ -556,13 +556,8 @@ impl App {
                     ui.end_row();
                 });
         });
-        if self.account_offered() {
-            ui.add_space(16.0);
-            card(p).show(ui, |ui| self.account_card(ui, p));
-        } else {
-            ui.add_space(16.0);
-            card(p).show(ui, |ui| crate::account::soon_card(ui, p));
-        }
+        ui.add_space(16.0);
+        card(p).show(ui, |ui| self.account_card(ui, p));
     }
 
     fn s_appearance(&mut self, ui: &mut egui::Ui, p: &Palette) {

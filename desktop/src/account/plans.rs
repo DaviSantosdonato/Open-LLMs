@@ -449,6 +449,7 @@ impl Form {
         };
         Form {
             plans: true,
+            on_sale: true,
             sale: [
                 (1, "Básico", "Para usar de vez em quando", 19.9, 22.0),
                 (2, "Plus", "Para usar quase todo dia", 39.9, 46.0),
@@ -490,6 +491,13 @@ impl App {
         };
         let mut on = c.subs.iter().filter(|s| s.days() > 0);
         let plan = match on.next() {
+            None if !self.account.on_sale => Tile {
+                label: "Assinaturas",
+                value: "Em breve".into(),
+                side: String::new(),
+                bar: None,
+                line: "O crédito já funciona.".into(),
+            },
             None => Tile {
                 label: "Seu plano",
                 value: "Nenhum".into(),
@@ -586,26 +594,35 @@ impl App {
                 .on_hover_text("Fechar (Esc)")
                 .clicked();
         });
+        let on_sale = self.account.on_sale;
+        let (title, sub) = if on_sale {
+            (
+                "IAs grandes na nuvem,\npor um preço fixo",
+                "Escolha um plano e pague com o crédito da sua conta.",
+            )
+        } else {
+            (
+                "Assinaturas em breve",
+                "Por enquanto, use o crédito da sua conta.",
+            )
+        };
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("IAs grandes na nuvem,\npor um preço fixo")
-                    .font(mono(33.0))
-                    .color(look.text),
-            );
+            ui.label(RichText::new(title).font(mono(33.0)).color(look.text));
             ui.add_space(8.0);
-            let sub = "Escolha um plano e pague com o crédito da sua conta.";
             ui.label(RichText::new(sub).size(14.5).color(look.soft));
         });
         ui.add_space(14.0);
-        checks(
-            ui,
-            &look,
-            &[
-                "Vale no Open-LLMs e no Open RustIDE",
-                "Não renova sozinho",
-                "As IAs deste PC continuam grátis",
-            ],
-        );
+        if on_sale {
+            checks(
+                ui,
+                &look,
+                &[
+                    "Vale no Open-LLMs e no Open RustIDE",
+                    "Não renova sozinho",
+                    "As IAs deste PC continuam grátis",
+                ],
+            );
+        }
         ui.add_space(22.0);
 
         let f = &self.account;
@@ -631,6 +648,7 @@ impl App {
         let list: Vec<(i64, Card)> = f
             .sale
             .iter()
+            .filter(|_| on_sale)
             .enumerate()
             .map(|(i, plan)| {
                 let price = cr.money(plan.price);
@@ -675,7 +693,7 @@ impl App {
                 (plan.id, c)
             })
             .collect();
-        if list.is_empty() {
+        if on_sale && list.is_empty() {
             ui.vertical_centered(|ui| {
                 let t = "Ainda não há planos à venda. O crédito funciona normalmente.";
                 ui.label(RichText::new(t).color(look.soft));

@@ -750,7 +750,7 @@ pub fn chat_error(e: String) -> String {
             .iter()
             .any(|w| l.contains(w));
     if over {
-        "O crédito da sua conta Open World acabou. Assine um plano ou resgate um código em Configurações > Conta, ou escolha uma IA deste PC, que é grátis.".into()
+        "O crédito da sua conta Open World acabou. Resgate um código em Configurações > Conta, ou escolha uma IA deste PC, que é grátis.".into()
     } else if l.starts_with("o servidor respondeu 401") {
         "O Open World não aceitou mais a chave deste app. Saia e entre de novo em Configurações > Conta.".into()
     } else {
@@ -874,6 +874,8 @@ pub struct Form {
     session: Option<Session>,
     credit: Option<Credit>,
     sale: Vec<Plan>,
+    /// Os planos podem ser assinados. Desligado, so aparecem como "Em breve".
+    on_sale: bool,
     /// O plano que espera a pessoa confirmar.
     confirm: Option<i64>,
     /// A janela dos planos esta aberta.
@@ -914,27 +916,8 @@ impl Form {
     }
 }
 
-/// Enquanto nao ha painel publico, a conta so e anunciada: nada para clicar.
-pub fn soon_card(ui: &mut egui::Ui, p: &Palette) {
-    ui.set_width(ui.available_width());
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Conta Open World")
-                .font(theme::strong(15.0))
-                .color(p.text_strong),
-        );
-        theme::badge(ui, "EM BREVE", p.warn_ink, p.warn_subtle);
-    });
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new("Para usar IAs grandes na nuvem, com crédito. Estamos testando. As IAs deste PC continuam grátis e sem conta.")
-            .color(p.muted)
-            .size(13.0),
-    );
-}
-
 impl App {
-    /// A conta aparece onde ha um painel, ou onde alguem ja entrou.
+    /// Da para entrar: ha um painel, ou alguem ja entrou.
     pub fn account_offered(&self) -> bool {
         self.st.cloud.is_some() || !panel().is_empty()
     }
@@ -949,7 +932,13 @@ impl App {
 
     /// Abre a janela de entrar, no meio da tela.
     pub fn account_open(&mut self, new: bool) {
+        let nowhere = !self.account_offered();
         let f = &mut self.account;
+        if nowhere {
+            f.clean();
+            f.error = "O servidor das contas ainda não está no ar. Tente mais tarde.".into();
+            return;
+        }
         f.open = true;
         f.new = new;
         f.by_key = false;
@@ -1225,6 +1214,21 @@ impl App {
                         self.account_open(false);
                     }
                 });
+                if !self.account.on_sale {
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        small(ui, "Assinaturas");
+                        theme::badge(ui, "EM BREVE", p.warn_ink, p.warn_subtle);
+                    });
+                }
+                if !self.account.error.is_empty() && !self.account.open {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(&self.account.error)
+                            .color(p.danger_ink)
+                            .size(13.0),
+                    );
+                }
                 return;
             }
             Some(c) => self.account_in(ui, p, &c),
@@ -1270,7 +1274,7 @@ impl App {
         let stale = f.asked.is_none_or(|a| a.elapsed() > FRESH);
         let busy = f.busy;
         ui.horizontal_wrapped(|ui| {
-            if theme::primary_button(ui, p, "Ver planos", !busy).clicked() {
+            if self.account.on_sale && theme::primary_button(ui, p, "Ver planos", !busy).clicked() {
                 self.plans_open();
             }
             if theme::ghost_button(ui, p, "Resgatar código", !busy).clicked() {
