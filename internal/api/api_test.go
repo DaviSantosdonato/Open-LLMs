@@ -139,7 +139,7 @@ func TestConversaPelaAPI(t *testing.T) {
 	if code != 200 || status != "Baixando Qwen3 4B" || think != "hmm" || text != "Olá, tudo bem?" || final == nil || !done || e != "" {
 		t.Fatalf("streaming: %d %q", code, body)
 	}
-	if final["usage"].(map[string]any)["completion_tokens"] != 3.0 {
+	if u := final["usage"].(map[string]any); u["prompt_tokens"] != 47.0 || u["completion_tokens"] != 3.0 || u["total_tokens"] != 50.0 {
 		t.Errorf("usage: %v", final["usage"])
 	}
 	// motor proprio: instrucoes e memoria vao na primeira mensagem

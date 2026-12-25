@@ -163,20 +163,26 @@ pub fn popover_shadow(p: &Palette) -> egui::epaint::Shadow {
 
 /// A logo do Open-LLMs (brand/logo.svg: o mascote em balao de chat, com o brilho ciano), carregada uma vez.
 pub fn logo(ui: &egui::Ui, rect: Rect) {
-    let id = egui::Id::new("open-llms-logo");
+    let png = include_bytes!("../assets/logo.png");
+    picture(ui, rect, "logo", png, Color32::WHITE);
+}
+
+/// Um PNG do app, que vira textura uma vez so.
+pub fn picture(ui: &egui::Ui, rect: Rect, name: &str, png: &[u8], tint: Color32) {
+    let id = egui::Id::new(("picture", name));
     let tex = ui
         .ctx()
         .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
         .unwrap_or_else(|| {
-            let img = image::load_from_memory(include_bytes!("../assets/logo.png"))
-                .expect("assets/logo.png")
+            let img = image::load_from_memory(png)
+                .expect("imagem do app")
                 .to_rgba8();
             let (w, h) = img.dimensions();
             let color =
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
             let t = ui
                 .ctx()
-                .load_texture("logo", color, egui::TextureOptions::LINEAR);
+                .load_texture(name, color, egui::TextureOptions::LINEAR);
             ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
             t
         });
@@ -184,7 +190,7 @@ pub fn logo(ui: &egui::Ui, rect: Rect) {
         tex.id(),
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        Color32::WHITE,
+        tint,
     );
 }
 

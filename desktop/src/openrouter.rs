@@ -1,6 +1,6 @@
 //! A IA treinadora vem da OpenRouter: login pelo navegador (sem copiar chave)
 //! e a lista so das IAs abertas, que deixam usar as respostas para treinar
-//! outra IA. O chat do app continua so no motor do PC.
+//! outra IA. O chat do app nao usa a OpenRouter.
 use crate::mcp_auth::{b64url, enc, random, wait_code};
 use sha2::{Digest, Sha256};
 

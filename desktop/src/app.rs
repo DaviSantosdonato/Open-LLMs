@@ -5,7 +5,7 @@ use crate::llm::{self, ChatRequest, LlmEvent};
 use crate::model::*;
 use crate::theme::{self, body, ic, icon_font, mono, strong, Palette};
 use crate::tools;
-use crate::{mcp, plugins, skills, update};
+use crate::{account, mcp, plugins, skills, update};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Layout, Margin, Rect, Response,
     Sense, Stroke, StrokeKind, UiBuilder,
@@ -30,6 +30,8 @@ pub enum Bg {
     Steer(Result<crate::brain::SteerInfo, String>),
     /// A treinadora: o que ela fez e o andamento do treino.
     Coach(crate::coach::CoachEv),
+    /// A conta Open World respondeu.
+    Account(u64, account::Told),
     Llm {
         sid: u64,
         ev: LlmEvent,
@@ -450,6 +452,7 @@ pub struct App {
     /// Pagina Treinar: o teste, o mapa do cerebro e o ajuste.
     pub brain: crate::brain::Brain,
     pub coach: crate::coach::Coach,
+    pub account: account::Form,
     /// Pagina Converter: baixa e converte IAs do Hugging Face.
     pub conv: crate::converter::Converter,
     pub rename: Option<(u64, String)>,
@@ -551,6 +554,7 @@ impl App {
             section: Section::LocalServer,
             brain: Default::default(),
             coach: Default::default(),
+            account: Default::default(),
             conv: Default::default(),
             rename: None,
             sort_by_name: false,
@@ -586,6 +590,8 @@ impl App {
         match arg("--tela").as_deref() {
             Some("busca") => app.view = View::Search,
             Some("salvos") => app.view = View::Saved,
+            Some("entrar") => app.account_open(false),
+            Some("criar-conta") => app.account_open(true),
             Some("converter") => app.view = View::Convert,
             Some(t) if t.starts_with("treinar") => {
                 app.view = View::Train;
@@ -1126,7 +1132,23 @@ impl App {
     }
 
     pub fn start_llm(&mut self, sid: u64, extra: Option<String>) {
-        let Some(mut provider) = self.st.provider(&self.st.model_provider).cloned() else {
+        let mut api_key = String::new();
+        let cloud = self
+            .st
+            .cloud
+            .clone()
+            .filter(|_| self.st.model_provider == account::PROVIDER);
+        let provider = match &cloud {
+            Some(c) => Some(Provider {
+                id: account::PROVIDER.into(),
+                name: "Open World".into(),
+                base_url: c.api(),
+                models: Vec::new(),
+                enabled: true,
+            }),
+            None => self.st.provider(&self.st.model_provider).cloned(),
+        };
+        let Some(mut provider) = provider else {
             self.push_note(
                 sid,
                 "Escolha uma IA primeiro, no menu de IA embaixo da caixa de mensagem.",
@@ -1141,6 +1163,17 @@ impl App {
                 true,
             );
             return;
+        }
+        if cloud.is_some() {
+            let Some(k) = account::key() else {
+                self.push_note(
+                    sid,
+                    "Não achei a chave da sua conta Open World neste PC. Saia e entre de novo em Configurações > Conta.",
+                    true,
+                );
+                return;
+            };
+            api_key = k;
         }
         let mut extra_body = None;
         if provider.id == engine::PROVIDER {
@@ -1190,7 +1223,7 @@ impl App {
             system,
             messages: msgs,
             extra: extra_body,
-            api_key: String::new(),
+            api_key,
         };
         let label = self.model_label();
         if let Some(s) = self.st.session_mut(sid) {
@@ -1205,6 +1238,12 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             llm::stream_chat(req, cancel, |ev| {
+                let ev = match ev {
+                    LlmEvent::Error(e) if cloud.is_some() => {
+                        LlmEvent::Error(account::chat_error(e))
+                    }
+                    ev => ev,
+                };
                 let _ = tx.send(Bg::Llm { sid, ev });
                 ctx.request_repaint();
             });
@@ -1398,6 +1437,7 @@ impl App {
                 Bg::Brain { run, ev } => self.brain_event(run, ev),
                 Bg::Steer(r) => self.steer_result(r),
                 Bg::Coach(ev) => self.coach_event(ev),
+                Bg::Account(turn, t) => self.account_told(turn, t),
                 Bg::Llm { sid, ev } => match ev {
                     LlmEvent::Brain(_) => {}
                     LlmEvent::Delta(t) => {
@@ -2876,6 +2916,7 @@ impl App {
             .collect();
         let mut refresh = false;
         let mut pick: Option<(String, String)> = None;
+        let mut close = false;
         egui::ScrollArea::vertical()
             .max_height(420.0)
             .show(ui, |ui| {
@@ -2939,10 +2980,29 @@ impl App {
                         ui.add_space(6.0);
                     }
                 }
+                if self.account_offered() {
+                    theme::section_label(ui, p, "Open World (nuvem, com crédito)");
+                    if self.st.cloud.is_some() {
+                        close |= self.cloud_rows(ui, p, &filter);
+                    } else if menu_item(
+                        ui,
+                        p,
+                        Some((ic::GLOBE, p.muted)),
+                        "Entrar ou criar conta",
+                        None,
+                        false,
+                    ) {
+                        self.account_open(true);
+                        close = true;
+                    }
+                }
             });
         if let Some((pid, m)) = pick {
             self.st.model_provider = pid;
             self.st.model = m;
+            close = true;
+        }
+        if close {
             ui.memory_mut(|mm| mm.close_popup());
         }
         ui.separator();
@@ -3664,6 +3724,7 @@ impl App {
             || self.terms.values().any(|t| t.running)
             || self.conv.state.lock().unwrap().running
             || !self.streams.is_empty()
+            || self.account.looking
             || self
                 .st
                 .sessions
@@ -3778,6 +3839,7 @@ impl eframe::App for App {
         }
         let p = self.pal();
         self.title_bar(ctx, &p);
+        self.account_modal(ctx, &p);
         let show_side = self.sidebar_visible();
         if show_side {
             egui::SidePanel::left("side")

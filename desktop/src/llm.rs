@@ -34,7 +34,7 @@ pub struct ChatRequest {
     pub messages: Vec<(String, String)>,
     /// Campos a mais no pedido (o motor do Open-LLMs le "open_llms").
     pub extra: Option<serde_json::Value>,
-    /// Chave do servico (so a treinadora usa; o motor do PC nao pede).
+    /// Chave do servico (a treinadora e a conta Open World usam; o motor do PC nao pede).
     pub api_key: String,
 }
 

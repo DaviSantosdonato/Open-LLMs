@@ -303,6 +303,8 @@ pub struct State {
     pub auto_update: bool,
     /// A IA guarda sozinha na memoria o que a pessoa conta de si.
     pub memory_auto: bool,
+    /// A conta Open World, para quem quis entrar numa.
+    pub cloud: Option<crate::account::Cloud>,
 }
 
 fn one() -> f32 {
@@ -364,6 +366,7 @@ impl Default for State {
             plugins_off: Vec::new(),
             auto_update: true,
             memory_auto: true,
+            cloud: None,
         }
     }
 }
@@ -430,21 +433,31 @@ impl State {
         s
     }
 
-    /// So o motor do Open-LLMs: as contas de IA da internet sairam do app,
-    /// junto com as chaves delas. Diz se havia contas para tirar.
+    /// So o motor do Open-LLMs e, para quem entrou, a conta Open World: as outras
+    /// contas de IA da internet sairam do app, junto com as chaves delas. Diz se
+    /// havia contas para tirar.
     fn only_engine(&mut self) -> bool {
         let had = self.providers.len() != 1 || self.providers[0].id != crate::engine::PROVIDER;
         if had {
             self.providers = default_providers();
         }
         self.providers[0].enabled = true;
-        let engine_fav = format!("{}/", crate::engine::PROVIDER);
-        self.favourites.retain(|f| f.starts_with(&engine_fav));
-        if self.model_provider != crate::engine::PROVIDER {
+        let cloud = self.cloud.is_some();
+        let keep =
+            |id: &str| id == crate::engine::PROVIDER || (cloud && id == crate::account::PROVIDER);
+        self.favourites
+            .retain(|f| f.split_once('/').is_some_and(|(id, _)| keep(id)));
+        if !keep(&self.model_provider) {
             self.model_provider = crate::engine::PROVIDER.into();
             self.model.clear();
         }
         had
+    }
+
+    /// Sai da conta Open World: volta para as IAs do PC.
+    pub fn leave_cloud(&mut self) {
+        self.cloud = None;
+        self.only_engine();
     }
 
     pub fn save(&self) {
@@ -701,5 +714,24 @@ mod tests_estado {
             "{saved}"
         );
         assert!(!s.only_engine());
+    }
+
+    #[test]
+    fn a_conta_open_world_fica_ate_a_pessoa_sair() {
+        let t = r#"{"cloud":{"url":"https://a.com","name":"davi","models":["glm"]},
+          "model_provider":"openworld","model":"glm","favourites":["openworld/glm","open-llms/x","chatgpt/y"]}"#;
+        let mut s: State = serde_json::from_str(t).unwrap();
+        s.only_engine();
+        assert_eq!(
+            (s.model_provider.as_str(), s.model.as_str()),
+            ("openworld", "glm")
+        );
+        assert_eq!(s.favourites, ["openworld/glm", "open-llms/x"]);
+        s.leave_cloud();
+        assert_eq!(
+            (s.model_provider.as_str(), s.model.as_str()),
+            (crate::engine::PROVIDER, "")
+        );
+        assert_eq!(s.favourites, ["open-llms/x"]);
     }
 }

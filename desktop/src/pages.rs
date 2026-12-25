@@ -516,7 +516,7 @@ impl App {
             ui,
             p,
             "Conta",
-            "Seu nome e e-mail neste PC. O Open-LLMs não pede conta online.",
+            "Seu nome e e-mail neste PC. O Open-LLMs não precisa de conta online.",
         );
         card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -540,6 +540,10 @@ impl App {
                     ui.end_row();
                 });
         });
+        if self.account_offered() {
+            ui.add_space(16.0);
+            card(p).show(ui, |ui| self.account_card(ui, p));
+        }
     }
 
     fn s_appearance(&mut self, ui: &mut egui::Ui, p: &Palette) {

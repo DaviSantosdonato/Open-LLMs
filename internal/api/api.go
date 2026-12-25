@@ -683,7 +683,9 @@ func (o *out) delta(t string, thinking bool) {
 }
 
 func (o *out) done(st backend.Stats) {
-	usage := map[string]any{"completion_tokens": st.Tokens, "total_tokens": st.Ctx}
+	// o contexto no fim e a conversa mandada mais a resposta: quem cobra por token le os dois
+	prompt := max(st.Ctx-st.Tokens, 0)
+	usage := map[string]any{"prompt_tokens": prompt, "completion_tokens": st.Tokens, "total_tokens": prompt + st.Tokens}
 	extra := map[string]any{"usage": usage, "open_llms": map[string]any{"tok_s": st.TokS, "contexto": st.Ctx, "segundos": time.Since(o.start).Seconds()}}
 	if o.stream {
 		o.chunk(map[string]any{}, o.finish, extra)
