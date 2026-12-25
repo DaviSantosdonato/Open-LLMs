@@ -1,0 +1,83 @@
+# A cada commit na main do GitLab, testa, compila para Windows e Linux e
+# publica uma versao nova (v1.0.7 -> v1.0.8). O app confere a ultima versao ao
+# abrir e se atualiza sozinho. No GitHub, quem faz isso e o release.yml.
+# O Mac fica de fora: as maquinas de Mac do GitLab sao pagas.
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"
+      changes: # mudar so a documentacao ou a lista de IAs nao faz versao nova
+        - "**/*.{go,rs,s,toml,lock,mod,sum,yml,sh,py}"
+        - "desktop/**/*"
+        - "internal/**/*"
+
+stages: [versao, compilar, publicar]
+
+versao:
+  stage: versao
+  image: alpine:3.22
+  before_script: [apk add --no-cache git]
+  script:
+    - echo "VERSAO=$(ORIGEM="$CI_REPOSITORY_URL" sh scripts/ci/gitlab.sh proxima)" | tee versao.env
+  artifacts:
+    reports: { dotenv: versao.env }
+
+motor:
+  stage: compilar
+  image: golang:1.27
+  variables: { CGO_ENABLED: "0" }
+  script:
+    - go test ./...
+    - mkdir -p dist
+    - |
+      for t in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+        os="${t%/*}"; arch="${t#*/}"; ext=""; [ "$os" = windows ] && ext=".exe"
+        GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=v$VERSAO" -o "dist/open-llms-$os-$arch$ext" ./cmd/open-llms
+      done
+  artifacts: { paths: [dist/], expire_in: 1 day }
+
+app-linux:
+  stage: compilar
+  image: ubuntu:22.04
+  variables: { DEBIAN_FRONTEND: noninteractive }
+  before_script:
+    - apt-get update -q
+    - apt-get install -yq build-essential curl pkg-config libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+    - curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    - . "$HOME/.cargo/env"
+  script:
+    - cd desktop
+    - export OPEN_LLMS_VERSION="v$VERSAO"
+    - cargo test --release --locked
+    - cargo build --release --locked
+    - mkdir -p ../dist && cp target/release/open-llms-app ../dist/open-llms-app-linux-amd64
+  artifacts: { paths: [dist/], expire_in: 1 day }
+
+app-windows:
+  stage: compilar
+  tags: [saas-windows-medium-amd64]
+  timeout: 2h
+  before_script:
+    - $ErrorActionPreference = 'Stop'
+    - Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe -UseBasicParsing
+    - .\rustup-init.exe -y --profile minimal; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    - $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+  script:
+    - cd desktop
+    - $env:OPEN_LLMS_VERSION = "v$env:VERSAO"
+    - cargo test --release --locked; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    - cargo build --release --locked; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    - New-Item -ItemType Directory -Force ..\dist | Out-Null
+    - Copy-Item target\release\open-llms-app.exe ..\dist\open-llms-app-windows-amd64.exe
+  artifacts: { paths: [dist/], expire_in: 1 day }
+
+publicar:
+  stage: publicar
+  image: alpine:3.22
+  resource_group: publicar
+  before_script: [apk add --no-cache curl jq]
+  script:
+    - for f in open-llms-windows-amd64.exe open-llms-app-windows-amd64.exe open-llms-app-linux-amd64; do test -s "dist/$f"; done
+    - |
+      printf '%s\n\n%s\n' "$CI_COMMIT_TITLE" "O Open-LLMs e o app de janela se atualizam sozinhos. Para instalar pela primeira vez, veja o README." > notas.md
+    - sh scripts/ci/gitlab.sh publicar open-llms "$VERSAO" "Open-LLMs v$VERSAO" notas.md dist

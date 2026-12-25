@@ -53,9 +53,9 @@ func fakeGitLab(t *testing.T, tag string, bin []byte, sumOK bool) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	oldBase, oldRepo := Base, Repo
-	Base, Repo = srv.URL, "r/x"
-	t.Cleanup(func() { Base, Repo = oldBase, oldRepo })
+	oldBase, oldRepo, oldGitHub := Base, Repo, GitHubBase
+	Base, Repo, GitHubBase = srv.URL, "r/x", ""
+	t.Cleanup(func() { Base, Repo, GitHubBase = oldBase, oldRepo, oldGitHub })
 }
 
 func TestInstall(t *testing.T) {
@@ -103,13 +103,54 @@ func TestLatestRecusaRespostaEstranha(t *testing.T) {
 			w.Header().Set("Location", dest)
 			w.WriteHeader(http.StatusFound)
 		}))
-		oldBase := Base
-		Base = srv.URL
+		oldBase, oldGitHub := Base, GitHubBase
+		Base, GitHubBase = srv.URL, ""
 		tag, err := Latest()
-		Base = oldBase
+		Base, GitHubBase = oldBase, oldGitHub
 		srv.Close()
 		if err == nil {
 			t.Errorf("%s virou a versao %q", dest, tag)
+		}
+	}
+}
+
+// O GitHub entra quando tem versao mais nova ou quando o GitLab esta fora do ar.
+func TestGitHubTambemVale(t *testing.T) {
+	bin := []byte("do github")
+	h := sha256.Sum256(bin)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/g/h/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/g/h/releases/tag/v9.9.10", http.StatusFound)
+	})
+	mux.HandleFunc("/g/h/releases/download/v9.9.10/SHA256SUMS.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(hex.EncodeToString(h[:]) + "  " + Asset() + "\n"))
+	})
+	mux.HandleFunc("/g/h/releases/download/v9.9.10/"+Asset(), func(w http.ResponseWriter, r *http.Request) { w.Write(bin) })
+	hub := httptest.NewServer(mux)
+	defer hub.Close()
+	oldRepo := GitHubRepo
+	defer func() { GitHubRepo = oldRepo }()
+
+	for _, c := range []struct{ lab, want string }{{"v9.9.9", "v9.9.10"}, {"v9.9.11", "v9.9.11"}, {"", "v9.9.10"}} {
+		fakeGitLab(t, c.lab, []byte("do gitlab"), true)
+		if c.lab == "" {
+			Repo = "r/fora-do-ar"
+		}
+		GitHubBase, GitHubRepo = hub.URL, "g/h"
+		tag, err := Latest()
+		if err != nil || tag != c.want {
+			t.Fatalf("GitLab em %q: Latest = %q, %v", c.lab, tag, err)
+		}
+		dest := filepath.Join(t.TempDir(), "novo")
+		if err := Fetch(tag, Asset(), dest, nil); err != nil {
+			t.Fatal(err)
+		}
+		want := "do github"
+		if tag == "v9.9.11" {
+			want = "do gitlab"
+		}
+		if got, _ := os.ReadFile(dest); string(got) != want {
+			t.Fatalf("baixou %q, queria %q", got, want)
 		}
 	}
 }

@@ -1,21 +1,52 @@
-//! O app se atualiza sozinho: confere a ultima versao publicada no GitLab,
-//! baixa o app deste sistema, confere o
+//! O app se atualiza sozinho: confere a ultima versao publicada no GitLab
+//! e no GitHub (sai uma a cada commit na main), fica com a mais nova, baixa o app deste sistema, confere o
 //! SHA256 e troca o arquivo. A versao nova vale quando o app abre de novo.
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const REPO: &str = "openworld-lab-group/Open-LLMs";
+/// Um lugar que publica versoes.
+struct Source {
+    name: &'static str,
+    /// Redireciona para a pagina da ultima versao.
+    latest: String,
+    /// O que vem logo antes da tag nesse endereco.
+    marker: &'static str,
+    /// Os arquivos de uma versao: `before` + tag + `after` + nome.
+    before: String,
+    after: &'static str,
+}
 
-/// O endereco do GitLab (OPEN_LLMS_UPDATE_BASE troca nos testes).
-fn base() -> String {
-    std::env::var("OPEN_LLMS_UPDATE_BASE")
-        .ok()
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "https://gitlab.com".into())
-        .trim_end_matches('/')
-        .to_string()
+fn gitlab(base: &str) -> Source {
+    let r = format!("{base}/openworld-lab-group/Open-LLMs/-/releases/");
+    Source {
+        name: "GitLab",
+        latest: format!("{r}permalink/latest"),
+        marker: "/-/releases/",
+        before: r,
+        after: "/downloads/",
+    }
+}
+
+fn github(base: &str) -> Source {
+    let r = format!("{base}/OpenWorld-lab/Open-LLMs/releases/");
+    Source {
+        name: "GitHub",
+        latest: format!("{r}latest"),
+        marker: "/releases/tag/",
+        before: format!("{r}download/"),
+        after: "/",
+    }
+}
+
+/// Onde procurar, na ordem de preferencia. Nos testes, OPEN_LLMS_UPDATE_BASE
+/// troca o endereco do GitLab e deixa o GitHub de fora.
+fn sources() -> Vec<Source> {
+    match std::env::var("OPEN_LLMS_UPDATE_BASE") {
+        Ok(b) if !b.is_empty() => vec![gitlab(b.trim_end_matches('/'))],
+        _ => vec![gitlab("https://gitlab.com"), github("https://github.com")],
+    }
 }
 
 /// A versao deste app (vazia quando foi compilado a mao).
@@ -77,26 +108,48 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-/// A tag da ultima versao, lendo o redirecionamento de /releases/permalink/latest.
-pub fn latest() -> Result<String, String> {
+/// A versao mais nova entre os lugares, e em qual ela esta. Se um nao
+/// responde, vale o outro; so da erro quando nenhum responde.
+fn newest(list: &[Source]) -> Result<(String, &Source), String> {
+    let mut best: Option<(String, &Source)> = None;
+    let mut errors = Vec::new();
+    let answers = std::thread::scope(|s| {
+        let asked: Vec<_> = list.iter().map(|x| s.spawn(|| last(x))).collect();
+        asked
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("a consulta falhou".into())))
+            .collect::<Vec<_>>()
+    });
+    for (s, answer) in list.iter().zip(answers) {
+        match answer {
+            Ok(tag) if best.as_ref().is_none_or(|(b, _)| newer(&tag, b)) => best = Some((tag, s)),
+            Ok(_) => {}
+            Err(e) => errors.push(e),
+        }
+    }
+    best.ok_or_else(|| errors.join("; "))
+}
+
+/// A tag da ultima versao de um lugar, lendo o redirecionamento.
+fn last(s: &Source) -> Result<String, String> {
     let a = crate::net::web()
         .timeout(Duration::from_secs(15))
         .redirects(0)
         .user_agent("open-llms-app")
         .build();
-    let url = format!("{}/{REPO}/-/releases/permalink/latest", base());
-    let r = match a.head(&url).call() {
+    let r = match a.head(&s.latest).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(format!("sem conexão com o GitLab: {e}")),
+        Err(e) => return Err(format!("sem conexão com o {}: {e}", s.name)),
     };
     let loc = r.header("Location").unwrap_or("");
-    tag_from(loc).ok_or_else(|| format!("resposta inesperada do GitLab ({})", r.status()))
+    tag_from(loc, s.marker)
+        .ok_or_else(|| format!("resposta inesperada do {} ({})", s.name, r.status()))
 }
 
-/// A tag no fim de ".../-/releases/v1.2.3"; None se for outra pagina.
-fn tag_from(location: &str) -> Option<String> {
-    let (_, tag) = location.rsplit_once("/-/releases/")?;
+/// A tag no fim do endereco de uma versao; None se for outra pagina.
+fn tag_from(location: &str, marker: &str) -> Option<String> {
+    let (_, tag) = location.rsplit_once(marker)?;
     parse(tag).map(|_| tag.to_string())
 }
 
@@ -125,11 +178,12 @@ pub fn check_and_install() -> Result<Option<String>, String> {
     if parse(cur).is_none() {
         return Ok(None);
     }
-    let tag = latest()?;
+    let list = sources();
+    let (tag, from) = newest(&list)?;
     if !newer(&tag, cur) {
         return Ok(None);
     }
-    let dl = format!("{}/{REPO}/-/releases/{tag}/downloads/", base());
+    let dl = format!("{}{tag}{}", from.before, from.after);
     let a = agent();
     let sums = a
         .get(&format!("{dl}SHA256SUMS.txt"))
@@ -224,16 +278,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn le_a_tag_do_gitlab() {
-        let t = |s: &str| tag_from(s);
+    fn le_a_tag_do_endereco() {
+        let lab = |s: &str| tag_from(s, "/-/releases/");
         assert_eq!(
-            t("https://gitlab.com/g/p/-/releases/v1.0.7"),
+            lab("https://gitlab.com/g/p/-/releases/v1.0.7"),
             Some("v1.0.7".into())
         );
-        assert_eq!(t("https://gitlab.com/users/sign_in"), None);
-        assert_eq!(t("https://gitlab.com/g/p/-/releases/"), None);
-        assert_eq!(t("https://gitlab.com/g/p/-/releases/../x"), None);
-        assert_eq!(t(""), None);
+        assert_eq!(lab("https://gitlab.com/users/sign_in"), None);
+        assert_eq!(lab("https://gitlab.com/g/p/-/releases/"), None);
+        assert_eq!(lab("https://gitlab.com/g/p/-/releases/../x"), None);
+        assert_eq!(lab(""), None);
+        assert_eq!(
+            tag_from(
+                "https://github.com/g/p/releases/tag/v1.0.8",
+                "/releases/tag/"
+            ),
+            Some("v1.0.8".into())
+        );
+    }
+
+    /// Um servidor que manda sempre para o mesmo endereco.
+    fn redirects(to: &'static str) -> String {
+        use std::io::Write;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.read(&mut [0u8; 2048]);
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn vale_a_mais_nova_dos_dois_lugares() {
+        let find = |lab: &'static str, hub: &'static str| {
+            let list = [gitlab(&redirects(lab)), github(&redirects(hub))];
+            newest(&list).map(|(t, s)| (t, s.name))
+        };
+        let out = "https://x/login";
+        let lab = "https://x/g/p/-/releases/v1.0.9";
+        assert_eq!(
+            find(lab, "https://x/g/p/releases/tag/v1.0.8"),
+            Ok(("v1.0.9".into(), "GitLab"))
+        );
+        assert_eq!(
+            find(lab, "https://x/g/p/releases/tag/v1.0.10"),
+            Ok(("v1.0.10".into(), "GitHub"))
+        );
+        assert_eq!(
+            find(lab, "https://x/g/p/releases/tag/v1.0.9"),
+            Ok(("v1.0.9".into(), "GitLab"))
+        );
+        assert_eq!(find(lab, out), Ok(("v1.0.9".into(), "GitLab")));
+        assert_eq!(
+            find(out, "https://x/g/p/releases/tag/v1.0.8"),
+            Ok(("v1.0.8".into(), "GitHub"))
+        );
+        assert!(find(out, out).is_err());
     }
 
     #[test]

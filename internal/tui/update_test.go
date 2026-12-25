@@ -20,9 +20,9 @@ func TestConfereDeNovo(t *testing.T) {
 		http.Redirect(w, r, "/"+update.Repo+"/-/releases/"+tag.Load().(string), http.StatusFound)
 	}))
 	defer srv.Close()
-	oldBase, oldEvery := update.Base, updEvery
-	update.Base, updEvery = srv.URL, 10*time.Millisecond
-	defer func() { update.Base, updEvery = oldBase, oldEvery }()
+	oldBase, oldGitHub, oldEvery := update.Base, update.GitHubBase, updEvery
+	update.Base, update.GitHubBase, updEvery = srv.URL, "", 10*time.Millisecond
+	defer func() { update.Base, update.GitHubBase, updEvery = oldBase, oldGitHub, oldEvery }()
 
 	m := newTest(t.TempDir())
 	msg := checkUpdate(m.version)()

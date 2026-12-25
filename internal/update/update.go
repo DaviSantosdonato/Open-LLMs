@@ -1,5 +1,5 @@
 // Package update mantem o executavel do open-llms na ultima versao publicada
-// no GitLab: confere a versao, baixa o executavel do sistema, confere o
+// no GitLab ou no GitHub: confere a versao, baixa o executavel do sistema, confere o
 // SHA256 e troca o arquivo. A versao nova vale na proxima vez que abrir.
 package update
 
@@ -27,6 +27,12 @@ var Repo = "openworld-lab-group/Open-LLMs"
 // Base e o endereco do GitLab (trocado nos testes).
 var Base = "https://gitlab.com"
 
+// GitHubRepo e GitHubBase sao o segundo lugar onde procurar. GitHubBase vazio desliga.
+var (
+	GitHubRepo = "OpenWorld-lab/Open-LLMs"
+	GitHubBase = "https://github.com"
+)
+
 // Disabled diz se a atualizacao automatica esta desligada (OPEN_LLMS_NO_UPDATE=1).
 func Disabled() bool { return os.Getenv("OPEN_LLMS_NO_UPDATE") != "" }
 
@@ -39,14 +45,63 @@ func Asset() string {
 	return n
 }
 
-// Latest devolve a tag da ultima versao (ex.: v0.6.1), lendo o redirecionamento
-// de /releases/permalink/latest (nao gasta o limite da API do GitLab).
+// source e um lugar que publica versoes.
+type source struct {
+	name     string
+	latest   string // redireciona para a pagina da ultima versao
+	marker   string // o que vem logo antes da tag nesse endereco
+	download string // pasta dos arquivos; %s e a tag
+}
+
+// sources sao os lugares onde procurar, na ordem de preferencia.
+func sources() []source {
+	s := []source{{"GitLab", Base + "/" + Repo + "/-/releases/permalink/latest", "/-/releases/", Base + "/" + Repo + "/-/releases/%s/downloads/"}}
+	if GitHubBase != "" {
+		r := GitHubBase + "/" + GitHubRepo + "/releases/"
+		s = append(s, source{"GitHub", r + "latest", "/releases/tag/", r + "download/%s/"})
+	}
+	return s
+}
+
+// Latest devolve a tag mais nova entre o GitLab e o GitHub (ex.: v0.6.1). Se
+// um nao responde, vale o outro; so da erro quando nenhum responde.
 func Latest() (string, error) {
+	type answer struct {
+		tag string
+		err error
+	}
+	list := sources()
+	got := make([]chan answer, len(list))
+	for i, s := range list {
+		got[i] = make(chan answer, 1)
+		go func() {
+			tag, err := s.last()
+			got[i] <- answer{tag, err}
+		}()
+	}
+	best := ""
+	var errs []error
+	for _, c := range got {
+		a := <-c
+		if a.err != nil {
+			errs = append(errs, a.err)
+		} else if best == "" || Newer(a.tag, best) {
+			best = a.tag
+		}
+	}
+	if best == "" {
+		return "", errors.Join(errs...)
+	}
+	return best, nil
+}
+
+// last le a tag no redirecionamento da ultima versao (nao gasta o limite das APIs).
+func (s source) last() (string, error) {
 	c := &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequest("HEAD", Base+"/"+Repo+"/-/releases/permalink/latest", nil)
+	req, err := http.NewRequest("HEAD", s.latest, nil)
 	if err != nil {
 		return "", err
 	}
@@ -57,13 +112,13 @@ func Latest() (string, error) {
 	}
 	resp.Body.Close()
 	loc := resp.Header.Get("Location")
-	i := strings.LastIndex(loc, "/-/releases/")
+	i := strings.LastIndex(loc, s.marker)
 	if i < 0 {
-		return "", fmt.Errorf("resposta inesperada do GitLab (%s)", resp.Status)
+		return "", fmt.Errorf("resposta inesperada do %s (%s)", s.name, resp.Status)
 	}
-	tag := loc[i+len("/-/releases/"):]
+	tag := loc[i+len(s.marker):]
 	if _, err := Parse(tag); err != nil {
-		return "", fmt.Errorf("resposta inesperada do GitLab: %w", err)
+		return "", fmt.Errorf("resposta inesperada do %s: %w", s.name, err)
 	}
 	return tag, nil
 }
@@ -149,8 +204,20 @@ func Exe() (string, error) {
 }
 
 // Fetch baixa o arquivo name do release tag para dest, conferindo o SHA256.
+// Tenta cada lugar ate um ter a versao inteira.
 func Fetch(tag, name, dest string, prog fetch.Progress) error {
-	dl := Base + "/" + Repo + "/-/releases/" + tag + "/downloads/"
+	var errs []error
+	for _, s := range sources() {
+		err := fetchFrom(fmt.Sprintf(s.download, tag), name, dest, prog)
+		if err == nil {
+			return nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", s.name, err))
+	}
+	return errors.Join(errs...)
+}
+
+func fetchFrom(dl, name, dest string, prog fetch.Progress) error {
 	want, err := sum(dl+"SHA256SUMS.txt", name)
 	if err != nil {
 		return err

@@ -3,7 +3,7 @@
 <div align="center"><img src="brand/logo.png" width="96" alt="Open-LLMs"></div>
 
 <div align="center"><h1>Open-LLMs</h1></div>
-<div align="center"><b>IAs no seu PC, só com o processador e a RAM.</b><br>Escolha no menu, baixe e converse. Sem placa de vídeo, sem conta, sem nuvem.</div>
+<div align="center"><b>IAs no seu PC, só com o processador e a RAM.</b><br>Escolha no menu, baixe e converse. Sem placa de vídeo.</div>
 
 ---
 
