@@ -11,6 +11,7 @@ mod docs;
 mod draw;
 mod engine;
 mod images;
+mod install;
 mod llm;
 mod mcp;
 mod mcp_auth;
@@ -45,6 +46,17 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(1);
             }
         }
+        return Ok(());
+    }
+    // --desinstalar: o que Aplicativos instalados chama (--quieto nao pergunta)
+    if args.iter().any(|a| a == "--desinstalar") {
+        if let Err(e) = install::uninstall(args.iter().any(|a| a == "--quieto")) {
+            eprintln!("Não consegui remover: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if install::first_run() {
         return Ok(());
     }
     let shot = args

@@ -368,13 +368,15 @@ Por que a geração não passa muito disso: na CPU, a cada token o PC lê o mode
 
 ## Instalar
 
-**Windows** (PowerShell):
+**Windows:** baixe o [**app do Open-LLMs**](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-app-windows-amd64.exe) (64 bits) e abra. Na primeira vez ele se instala sozinho, sem pedir administrador, baixa o motor das IAs e passa a aparecer no Menu Iniciar e na busca, como qualquer app. O Windows pode avisar "editor desconhecido": clique em **Mais informações** e **Executar assim mesmo**. Depois disso, o arquivo baixado pode ser apagado. Para remover, use **Aplicativos instalados**; as IAs baixadas e as conversas ficam. Para usar sem instalar, abra com `--portatil`.
+
+Ou instale pelo PowerShell, que também põe o `open-llms` no terminal:
 
 ```powershell
 irm https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.ps1 | iex
 ```
 
-Ou baixe direto: [**app de janela**](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-app-windows-amd64.exe) ou [programa do terminal](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-windows-amd64.exe) (Windows de 64 bits).
+Só o terminal: [programa do terminal](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases/permalink/latest/downloads/open-llms-windows-amd64.exe) (Windows de 64 bits).
 
 **Linux e Mac**:
 

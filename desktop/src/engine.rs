@@ -76,6 +76,8 @@ pub struct Status {
 pub enum EngineEvent {
     Ready,
     Stopped(String),
+    /// O motor que faltava foi baixado (ou nao deu).
+    Fetched(Result<(), String>),
 }
 
 pub struct Engine {
@@ -86,6 +88,8 @@ pub struct Engine {
     pub ready: bool,
     /// Por que nao esta rodando ("" se esta).
     pub error: String,
+    /// Baixando o motor que faltava.
+    pub fetching: bool,
 }
 
 impl Engine {
@@ -97,6 +101,7 @@ impl Engine {
             exe: find_exe(),
             ready: false,
             error: String::new(),
+            fetching: false,
         }
     }
 
@@ -190,7 +195,7 @@ impl Drop for Engine {
     }
 }
 
-fn exe_name() -> &'static str {
+pub fn exe_name() -> &'static str {
     if cfg!(windows) {
         "open-llms.exe"
     } else {

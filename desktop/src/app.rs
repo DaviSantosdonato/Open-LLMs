@@ -902,6 +902,21 @@ impl App {
     pub fn start_engine(&mut self) {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
+        if self.engine.fetching {
+            return;
+        }
+        // quem baixou so o app ainda nao tem o motor (nas fotos de teste, so com servidor de teste)
+        let online = self.shot.is_none() || std::env::var_os("OPEN_LLMS_UPDATE_BASE").is_some();
+        if online && update::possible() && engine::find_exe().is_none() {
+            self.engine.fetching = true;
+            self.engine.error.clear();
+            self.catalog_note = "Baixando o motor das IAs (só na primeira vez)…".into();
+            std::thread::spawn(move || {
+                let _ = tx.send(Bg::Engine(EngineEvent::Fetched(update::install_engine())));
+                ctx.request_repaint();
+            });
+            return;
+        }
         self.catalog_note = "Ligando o motor…".into();
         self.engine.start(move |ev| {
             let _ = tx.send(Bg::Engine(ev));
@@ -1296,7 +1311,9 @@ impl App {
         let mut extra_body = None;
         if provider.id == engine::PROVIDER {
             if !self.engine.ready {
-                let why = if self.engine.error.is_empty() {
+                let why = if self.engine.fetching {
+                    self.catalog_note.clone()
+                } else if self.engine.error.is_empty() {
                     "O motor do Open-LLMs ainda está ligando. Tente de novo em alguns segundos."
                         .to_string()
                 } else {
@@ -1753,6 +1770,16 @@ impl App {
                     if let Some(i) = args.iter().position(|a| a == "--procurar") {
                         self.bring.q = args.get(i + 1).cloned().unwrap_or_default();
                         self.bring_search();
+                    }
+                }
+                Bg::Engine(EngineEvent::Fetched(r)) => {
+                    self.engine.fetching = false;
+                    match r {
+                        Ok(()) => self.start_engine(),
+                        Err(e) => {
+                            self.catalog_note = format!("Não consegui baixar o motor das IAs: {e}. Confira a internet e use Religar o motor, em Configurações.");
+                            self.engine.error = self.catalog_note.clone();
+                        }
                     }
                 }
                 Bg::Engine(EngineEvent::Stopped(why)) => {

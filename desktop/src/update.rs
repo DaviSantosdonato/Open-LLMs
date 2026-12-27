@@ -183,6 +183,38 @@ pub fn check_and_install() -> Result<Option<String>, String> {
     if !newer(&tag, cur) {
         return Ok(None);
     }
+    let name = asset();
+    let Some(body) = fetch(from, &tag, &name)? else {
+        return Ok(None); // o app deste sistema ainda nao saiu nesta versao
+    };
+    swap(&body)?;
+    crate::install::note_version(&tag);
+    Ok(Some(tag))
+}
+
+/// Baixa o motor (o `open-llms` do terminal) para a pasta de instalacao: quem
+/// baixou so o app ainda nao tem.
+pub fn install_engine() -> Result<(), String> {
+    let list = sources();
+    let (tag, from) = newest(&list)?;
+    let name = asset().replace("open-llms-app-", "open-llms-");
+    let body =
+        fetch(from, &tag, &name)?.ok_or("a última versão ainda não tem o motor deste sistema")?;
+    let dir = crate::install::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(crate::engine::exe_name());
+    let new = dest.with_extension("new");
+    std::fs::write(&new, &body).map_err(|e| format!("não consegui gravar: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755));
+    }
+    std::fs::rename(&new, &dest).map_err(|e| format!("não consegui gravar: {e}"))
+}
+
+/// Baixa um arquivo da versao e confere o SHA256. None se ela nao tem o arquivo.
+fn fetch(from: &Source, tag: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
     let dl = format!("{}{tag}{}", from.before, from.after);
     let a = agent();
     let sums = a
@@ -191,14 +223,13 @@ pub fn check_and_install() -> Result<Option<String>, String> {
         .map_err(|e| format!("não consegui ler a lista de conferência: {e}"))?
         .into_string()
         .map_err(|e| e.to_string())?;
-    let name = asset();
     let Some(want) = sums.lines().find_map(|l| {
         let mut it = l.split_whitespace();
         let h = it.next()?;
         let n = it.next()?.trim_start_matches('*');
         (n == name).then(|| h.to_lowercase())
     }) else {
-        return Ok(None); // o app deste sistema ainda nao saiu nesta versao
+        return Ok(None);
     };
     let mut body = Vec::new();
     a.get(&format!("{dl}{name}"))
@@ -212,11 +243,16 @@ pub fn check_and_install() -> Result<Option<String>, String> {
     if got != want {
         return Err("o arquivo baixado não confere (SHA256 diferente); nada foi trocado".into());
     }
+    Ok(Some(body))
+}
+
+/// Poe o app novo no lugar deste.
+fn swap(body: &[u8]) -> Result<(), String> {
     let e = exe()?;
     let mut new = e.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
-    std::fs::write(&new, &body).map_err(|err| format!("não consegui gravar: {err}"))?;
+    std::fs::write(&new, body).map_err(|err| format!("não consegui gravar: {err}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -238,7 +274,7 @@ pub fn check_and_install() -> Result<Option<String>, String> {
         let _ = std::fs::remove_file(&new);
         return Err(format!("não consegui trocar o app: {err}"));
     }
-    Ok(Some(tag))
+    Ok(())
 }
 
 /// Pede ao open-llms (o motor) que se atualize tambem, sem janela.

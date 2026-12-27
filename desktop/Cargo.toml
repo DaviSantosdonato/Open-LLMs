@@ -5,6 +5,9 @@ edition = "2021"
 description = "Open-LLMs: o app de janela para conversar com IAs, rodar comandos e mexer em arquivos"
 license = "MIT OR Apache-2.0"
 
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [[bin]]
 name = "open-llms-app"
 path = "src/main.rs"
