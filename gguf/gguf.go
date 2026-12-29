@@ -15,25 +15,27 @@ import (
 type GGMLType uint32
 
 const (
-	TypeF32  GGMLType = 0
-	TypeF16  GGMLType = 1
-	TypeQ4_0 GGMLType = 2
-	TypeQ4_1 GGMLType = 3
-	TypeQ5_0 GGMLType = 6
-	TypeQ5_1 GGMLType = 7
-	TypeQ8_0 GGMLType = 8
-	TypeQ2_K GGMLType = 10
-	TypeQ3_K GGMLType = 11
-	TypeQ4_K GGMLType = 12
-	TypeQ5_K GGMLType = 13
-	TypeQ6_K GGMLType = 14
-	TypeBF16 GGMLType = 30
+	TypeF32   GGMLType = 0
+	TypeF16   GGMLType = 1
+	TypeQ4_0  GGMLType = 2
+	TypeQ4_1  GGMLType = 3
+	TypeQ5_0  GGMLType = 6
+	TypeQ5_1  GGMLType = 7
+	TypeQ8_0  GGMLType = 8
+	TypeQ2_K  GGMLType = 10
+	TypeQ3_K  GGMLType = 11
+	TypeQ4_K  GGMLType = 12
+	TypeQ5_K  GGMLType = 13
+	TypeQ6_K  GGMLType = 14
+	TypeBF16  GGMLType = 30
+	TypeMXFP4 GGMLType = 39
 )
 
 var typeNames = map[GGMLType]string{
 	TypeF32: "F32", TypeF16: "F16", TypeQ4_0: "Q4_0", TypeQ4_1: "Q4_1",
 	TypeQ5_0: "Q5_0", TypeQ5_1: "Q5_1", TypeQ8_0: "Q8_0", TypeQ2_K: "Q2_K",
 	TypeQ3_K: "Q3_K", TypeQ4_K: "Q4_K", TypeQ5_K: "Q5_K", TypeQ6_K: "Q6_K", TypeBF16: "BF16",
+	TypeMXFP4: "MXFP4",
 }
 
 func (t GGMLType) String() string {
@@ -58,6 +60,8 @@ func (t GGMLType) BlockInfo() (int, int, bool) {
 		return 32, 22, true
 	case TypeQ5_1:
 		return 32, 24, true
+	case TypeMXFP4:
+		return 32, 17, true
 	case TypeQ8_0:
 		return 32, 34, true
 	case TypeQ2_K:

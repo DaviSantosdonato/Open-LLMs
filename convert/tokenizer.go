@@ -337,6 +337,8 @@ func preType(cfg *hfConfig) (string, error) {
 	switch cfg.ModelType {
 	case "qwen2", "qwen3", "qwen2_moe", "qwen3_moe":
 		return "qwen2", nil
+	case "gpt_oss":
+		return "gpt-4o", nil // o200k, com as palavras de conversa do GPT-OSS
 	case "nemotron_h":
 		return "pixtral", nil // o mesmo corte de texto dos modelos da Mistral
 	case "llama":

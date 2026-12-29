@@ -92,32 +92,42 @@ func (t *stTensor) elems() int {
 
 // float32s le o tensor inteiro como float32.
 func (t *stTensor) float32s() ([]float32, error) {
-	raw := make([]byte, t.size)
-	if _, err := t.file.ReadAt(raw, t.off); err != nil {
-		return nil, fmt.Errorf("%s: %w", t.Name, err)
+	return t.float32sAt(0, t.elems())
+}
+
+// readAt le bytes do tensor, a partir de off.
+func (t *stTensor) readAt(b []byte, off int64) error {
+	if off < 0 || off+int64(len(b)) > t.size {
+		return fmt.Errorf("%s: tamanho errado", t.Name)
 	}
-	n := t.elems()
+	if _, err := t.file.ReadAt(b, t.off+off); err != nil {
+		return fmt.Errorf("%s: %w", t.Name, err)
+	}
+	return nil
+}
+
+// float32sAt le so um pedaco: n numeros a partir do numero start.
+func (t *stTensor) float32sAt(start, n int) ([]float32, error) {
+	size := map[string]int{"BF16": 2, "F16": 2, "F32": 4}[t.DType]
+	if size > 0 && t.size != int64(t.elems())*int64(size) {
+		return nil, fmt.Errorf("%s: tamanho errado", t.Name)
+	}
+	raw := make([]byte, n*size)
+	if err := t.readAt(raw, int64(start)*int64(size)); err != nil {
+		return nil, err
+	}
 	out := make([]float32, n)
 	le := binary.LittleEndian
 	switch t.DType {
 	case "BF16":
-		if len(raw) != 2*n {
-			return nil, fmt.Errorf("%s: tamanho errado", t.Name)
-		}
 		for i := range out {
 			out[i] = math.Float32frombits(uint32(le.Uint16(raw[2*i:])) << 16)
 		}
 	case "F16":
-		if len(raw) != 2*n {
-			return nil, fmt.Errorf("%s: tamanho errado", t.Name)
-		}
 		for i := range out {
 			out[i] = f16to32(le.Uint16(raw[2*i:]))
 		}
 	case "F32":
-		if len(raw) != 4*n {
-			return nil, fmt.Errorf("%s: tamanho errado", t.Name)
-		}
 		for i := range out {
 			out[i] = math.Float32frombits(le.Uint32(raw[4*i:]))
 		}

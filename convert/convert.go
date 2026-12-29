@@ -62,6 +62,8 @@ var archs = map[string]string{
 	"Gemma3ForConditionalGeneration": "gemma3",
 	// Nemotron-H da NVIDIA (Nemotron 3 Nano e familia): camadas Mamba2 + atencao + MLP
 	"NemotronHForCausalLM": "nemotron_h",
+	// GPT-OSS da OpenAI (20B e 120B): especialistas em MXFP4
+	"GptOssForCausalLM": "gpt-oss",
 }
 
 // Supported lista as classes do transformers que o conversor aceita.
@@ -137,6 +139,15 @@ func readConfig(dir string) (*hfConfig, error) {
 	}
 	c.HeadDim = int(num("head_dim", float64(c.Hidden/c.Heads)))
 	c.RopeScale, _ = m["rope_scaling"].(map[string]any)
+	// o transformers 5 junta tudo em rope_parameters
+	if rp, ok := m["rope_parameters"].(map[string]any); ok && c.RopeScale == nil {
+		if _, ok := rp["rope_type"].(string); ok {
+			c.RopeScale = rp
+			if v, ok := rp["rope_theta"].(float64); ok {
+				c.RopeTheta = v
+			}
+		}
+	}
 	// eos/pad que faltam vem do generation_config.json
 	if b, err := os.ReadFile(filepath.Join(dir, "generation_config.json")); err == nil {
 		var g map[string]any
@@ -242,6 +253,9 @@ func ggufName(name string, tied bool, arch string) (string, error) {
 	}
 	if m := layerRe.FindStringSubmatch(name); m != nil {
 		if n, ok := gemmaNames[m[2]]; ok && (arch == "gemma2" || arch == "gemma3") {
+			return "blk." + m[1] + "." + n, nil
+		}
+		if n, ok := gptossNames[m[2]]; ok && arch == "gpt-oss" {
 			return "blk." + m[1] + "." + n, nil
 		}
 		if n, ok := layerNames[m[2]]; ok {
@@ -362,6 +376,13 @@ func Convert(o Options) error {
 	if a == "gemma2" || a == "gemma3" {
 		kv = append(kv, gemmaKVs(cfg)...)
 	}
+	if a == "gpt-oss" {
+		ok, err := gptossKVs(cfg)
+		if err != nil {
+			return err
+		}
+		kv = append(kv, ok...)
+	}
 	if a == "nemotron_h" {
 		hk, err := nemotronKVs(cfg)
 		if err != nil {
@@ -380,7 +401,7 @@ func Convert(o Options) error {
 		f, _ := cfg.RopeScale["factor"].(float64)
 		kv = append(kv, gguf.KV{Key: a + ".rope.scaling.type", Val: "linear"},
 			gguf.KV{Key: a + ".rope.scaling.factor", Val: float32(f)})
-	} else if len(cfg.RopeScale) > 0 && rt != "default" {
+	} else if len(cfg.RopeScale) > 0 && rt != "default" && !(a == "gpt-oss" && rt == "yarn") {
 		return fmt.Errorf("rope_scaling %v ainda nao suportado", cfg.RopeScale)
 	}
 
@@ -391,6 +412,19 @@ func Convert(o Options) error {
 	sort.Slice(names, func(i, j int) bool { return tensorOrder(names[i]) < tensorOrder(names[j]) })
 	for _, n := range names {
 		t := st.tensors[n]
+		if a == "gpt-oss" && strings.Contains(n, expertsMark) {
+			ex, err := gptossExperts(st, n, t, qt)
+			if err != nil {
+				return err
+			}
+			for _, x := range ex {
+				if x.Type == gguf.TypeMXFP4 {
+					kv[3].Val = uint32(38) // general.file_type: MXFP4
+				}
+			}
+			ts = append(ts, ex...)
+			continue
+		}
 		gn, err := ggufName(n, cfg.Tied, a)
 		if err != nil {
 			return err
@@ -404,7 +438,7 @@ func Convert(o Options) error {
 		}
 		// Nemotron-H: as pecas pequenas do Mamba2 mudam de forma e ficam em F32
 		var tf func([]float32) []float32
-		keepF32 := false
+		keepF32 := strings.HasSuffix(gn, ".ffn_gate_inp.weight") // quem escolhe os especialistas
 		if a == "nemotron_h" {
 			n := uint64(t.elems())
 			switch {
@@ -428,7 +462,8 @@ func Convert(o Options) error {
 		typ := gguf.TypeF32
 		if len(dims) == 2 && !keepF32 {
 			typ = qt
-			if gn == "token_embd.weight" || gn == "output.weight" {
+			// no GPT-OSS so os especialistas foram treinados em 4 bits
+			if gn == "token_embd.weight" || gn == "output.weight" || a == "gpt-oss" {
 				if qt == gguf.TypeQ4_0 || qt == gguf.TypeQ4_K {
 					typ = gguf.TypeQ8_0 // a tabela de palavras perde muito em 4 bits
 				}
@@ -591,6 +626,8 @@ func writeTensor(w io.Writer, x []float32, typ gguf.GGMLType) error {
 		quantQ4_0(x, out)
 	case gguf.TypeQ4_K:
 		quantQ4_K(x, out)
+	case gguf.TypeMXFP4:
+		quantMXFP4(x, out)
 	}
 	_, err := w.Write(out)
 	return err

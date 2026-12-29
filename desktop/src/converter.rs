@@ -197,7 +197,7 @@ impl Converter {
 /// Explica os erros do motor em palavras do dia a dia.
 fn friendly(e: &str) -> String {
     if e.contains("ainda nao suportad") {
-        return format!("Essa IA ainda não dá para converter: {e}. Hoje o conversor aceita as famílias Qwen 3, Qwen 2.5, Llama e Nemotron-H.");
+        return format!("Essa IA ainda não dá para converter: {e}. Hoje o conversor aceita as famílias Qwen 3, Qwen 2.5, Llama, Mistral, Gemma 2 e 3, Nemotron-H e GPT-OSS.");
     }
     if e.contains("exige login") || e.contains("licenca") {
         return "Não consegui baixar essa IA. Confira se o nome está certo. Se estiver, ela pede login ou aceitar a licença no site do Hugging Face: baixe por lá e escolha a pasta aqui.".into();
@@ -268,7 +268,7 @@ impl App {
                         });
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("Aceita as famílias Qwen 3, Qwen 2.5 (e os DeepSeek R1 Distill feitos nele), Llama, Mistral, Gemma 2 e 3, e Nemotron-H.")
+                            RichText::new("Aceita as famílias Qwen 3, Qwen 2.5 (e os DeepSeek R1 Distill feitos nele), Llama, Mistral, Gemma 2 e 3, Nemotron-H e GPT-OSS.")
                                 .color(p.text3)
                                 .size(12.5),
                         );
