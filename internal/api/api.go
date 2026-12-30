@@ -197,11 +197,22 @@ type extraInfo struct {
 	Arquivo    string  `json:"arquivo,omitempty"` // onde esta, se for um arquivo dela
 }
 
+// model acha a IA pelo id, inclusive uma convertida com o servidor ja aberto.
+func (s *Server) model(id string) (catalog.Model, bool) {
+	m, ok := catalog.ByID(id)
+	if !ok {
+		catalog.LoadLocal(s.R.ModelDir())
+		m, ok = catalog.ByID(id)
+	}
+	return m, ok
+}
+
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	active := s.active
 	s.mu.Unlock()
 	data := []modelInfo{}
+	catalog.LoadLocal(s.R.ModelDir()) // a que acabou de ser convertida ja aparece
 	for _, m := range catalog.All() {
 		data = append(data, modelInfo{m.ID, "model", 0, "open-llms", extraInfo{
 			m.Label, m.Family, m.Strong, m.SizeGB, m.MinRAM(), m.Fit(s.Info.RAMGB),
@@ -286,7 +297,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base, trained, _ := strings.Cut(strings.TrimPrefix(req.Model, "open-llms/"), "+")
-	mo, ok := catalog.ByID(base)
+	mo, ok := s.model(base)
 	if !ok {
 		fail(w, 404, fmt.Sprintf("a IA %q nao existe no catalogo do Open-LLMs", req.Model))
 		return
@@ -568,7 +579,7 @@ func (s *Server) measure(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "pedido invalido: "+err.Error())
 		return
 	}
-	mo, ok := catalog.ByID(strings.TrimPrefix(req.Model, "open-llms/"))
+	mo, ok := s.model(strings.TrimPrefix(req.Model, "open-llms/"))
 	if !ok {
 		fail(w, 404, fmt.Sprintf("a IA %q nao existe no catalogo do Open-LLMs", req.Model))
 		return

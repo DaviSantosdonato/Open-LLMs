@@ -20,7 +20,17 @@ const LocalFamily = "Suas IAs"
 var motorArchs = map[string]bool{"gemma4": true, "llama": true, "qwen2": true, "qwen3": true, "phi3": true, "nemotron_h": true}
 
 // LoadLocal acrescenta a Models as IAs convertidas que estao em modelDir/convertidas.
+// Pode ser chamada de novo a qualquer hora: so entra o que ainda nao esta na lista.
 func LoadLocal(modelDir string) {
+	mu.Lock()
+	defer mu.Unlock()
+	// numa copia: quem pegou a lista com All continua lendo a antiga
+	next, changed := append([]Model(nil), Models...), false
+	defer func() {
+		if changed {
+			Models = next
+		}
+	}()
 	paths, _ := filepath.Glob(filepath.Join(modelDir, LocalDir, "*.gguf"))
 	sort.Strings(paths)
 	for _, p := range paths {
@@ -30,9 +40,10 @@ func LoadLocal(modelDir string) {
 		}
 		id := strings.TrimSuffix(filepath.Base(p), ".gguf")
 		if i := index(id); i >= 0 {
-			if Models[i].Family == RemoteFamily {
+			here := filepath.ToSlash(filepath.Join(LocalDir, filepath.Base(p)))
+			if next[i].Family == RemoteFamily && next[i].File != here {
 				// voce mesmo publicou: usa o arquivo que ja esta aqui em vez de baixar de novo
-				Models[i].File = filepath.ToSlash(filepath.Join(LocalDir, filepath.Base(p)))
+				next[i].File, changed = here, true
 			}
 			continue
 		}
@@ -46,7 +57,8 @@ func LoadLocal(modelDir string) {
 		} else {
 			continue // arquivo quebrado ou pela metade
 		}
-		Models = append(Models, Model{
+		changed = true
+		next = append(next, Model{
 			ID: id, Family: LocalFamily, Label: label,
 			File:   filepath.ToSlash(filepath.Join(LocalDir, filepath.Base(p))),
 			SizeGB: float64(st.Size()) / (1 << 30),

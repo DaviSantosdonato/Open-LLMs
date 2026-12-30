@@ -179,7 +179,7 @@ func (s *Server) startTrain(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "pedido invalido: "+err.Error())
 		return
 	}
-	mo, ok := catalog.ByID(strings.TrimPrefix(req.Model, "open-llms/"))
+	mo, ok := s.model(strings.TrimPrefix(req.Model, "open-llms/"))
 	if !ok {
 		fail(w, 404, fmt.Sprintf("a IA %q nao existe no catalogo do Open-LLMs", req.Model))
 		return
