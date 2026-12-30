@@ -387,7 +387,7 @@ curl -fsSL https://gitlab.com/openworld-lab-group/Open-LLMs/-/raw/main/install.s
 
 No Mac vem só o programa do terminal, que ainda não testamos em um Mac de verdade. O app de janela para Mac, por enquanto, só [compilando](#compilar).
 
-> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O GitHub do projeto está fora do ar por enquanto, e só a partir da 1.0.7 o programa também procura atualizações no GitLab.
+> **Tem a versão 1.0.6 ou anterior?** Rode o instalador uma vez. O GitHub do projeto está fora do ar por enquanto, e só a partir da 1.0.7 o programa também procura atualizações no GitLab. A partir da 1.0.11 ele procura ainda em [outra conta do GitHub](https://github.com/DaviSantosdonato/Open-LLMs/releases) e fica com a versão mais nova que achar.
 
 O instalador põe o `open-llms` (terminal) e o app de janela; o app ganha atalho no Menu Iniciar e na área de trabalho. Depois, abra o app pelo atalho ou um terminal novo e digite `open-llms`. Se preferir, baixe os executáveis direto na página de [releases](https://gitlab.com/openworld-lab-group/Open-LLMs/-/releases).
 

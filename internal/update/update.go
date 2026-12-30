@@ -27,10 +27,11 @@ var Repo = "openworld-lab-group/Open-LLMs"
 // Base e o endereco do GitLab (trocado nos testes).
 var Base = "https://gitlab.com"
 
-// GitHubRepo e GitHubBase sao o segundo lugar onde procurar. GitHubBase vazio desliga.
+// GitHubRepos e GitHubBase sao os outros lugares onde procurar: a conta do
+// projeto e a da pessoa que o mantem. GitHubBase vazio desliga.
 var (
-	GitHubRepo = "OpenWorld-lab/Open-LLMs"
-	GitHubBase = "https://github.com"
+	GitHubRepos = []string{"OpenWorld-lab/Open-LLMs", "DaviSantosdonato/Open-LLMs"}
+	GitHubBase  = "https://github.com"
 )
 
 // Disabled diz se a atualizacao automatica esta desligada (OPEN_LLMS_NO_UPDATE=1).
@@ -57,14 +58,16 @@ type source struct {
 func sources() []source {
 	s := []source{{"GitLab", Base + "/" + Repo + "/-/releases/permalink/latest", "/-/releases/", Base + "/" + Repo + "/-/releases/%s/downloads/"}}
 	if GitHubBase != "" {
-		r := GitHubBase + "/" + GitHubRepo + "/releases/"
-		s = append(s, source{"GitHub", r + "latest", "/releases/tag/", r + "download/%s/"})
+		for _, repo := range GitHubRepos {
+			r := GitHubBase + "/" + repo + "/releases/"
+			s = append(s, source{"GitHub", r + "latest", "/releases/tag/", r + "download/%s/"})
+		}
 	}
 	return s
 }
 
-// Latest devolve a tag mais nova entre o GitLab e o GitHub (ex.: v0.6.1). Se
-// um nao responde, vale o outro; so da erro quando nenhum responde.
+// Latest devolve a tag mais nova entre os lugares (ex.: v0.6.1). Se um
+// nao responde, valem os outros; so da erro quando nenhum responde.
 func Latest() (string, error) {
 	type answer struct {
 		tag string

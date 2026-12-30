@@ -1,6 +1,6 @@
 //! O app se atualiza sozinho: confere a ultima versao publicada no GitLab
-//! e no GitHub (sai uma a cada commit na main), fica com a mais nova, baixa o app deste sistema, confere o
-//! SHA256 e troca o arquivo. A versao nova vale quando o app abre de novo.
+//! e no GitHub (na conta do projeto e na de quem o mantem), fica com a mais
+//! nova, baixa o app deste sistema, confere o SHA256 e troca o arquivo. A versao nova vale quando o app abre de novo.
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::PathBuf;
@@ -29,8 +29,8 @@ fn gitlab(base: &str) -> Source {
     }
 }
 
-fn github(base: &str) -> Source {
-    let r = format!("{base}/OpenWorld-lab/Open-LLMs/releases/");
+fn github(base: &str, owner: &str) -> Source {
+    let r = format!("{base}/{owner}/Open-LLMs/releases/");
     Source {
         name: "GitHub",
         latest: format!("{r}latest"),
@@ -45,7 +45,11 @@ fn github(base: &str) -> Source {
 fn sources() -> Vec<Source> {
     match std::env::var("OPEN_LLMS_UPDATE_BASE") {
         Ok(b) if !b.is_empty() => vec![gitlab(b.trim_end_matches('/'))],
-        _ => vec![gitlab("https://gitlab.com"), github("https://github.com")],
+        _ => vec![
+            gitlab("https://gitlab.com"),
+            github("https://github.com", "OpenWorld-lab"),
+            github("https://github.com", "DaviSantosdonato"),
+        ],
     }
 }
 
@@ -353,7 +357,7 @@ mod tests {
     #[test]
     fn vale_a_mais_nova_dos_dois_lugares() {
         let find = |lab: &'static str, hub: &'static str| {
-            let list = [gitlab(&redirects(lab)), github(&redirects(hub))];
+            let list = [gitlab(&redirects(lab)), github(&redirects(hub), "g")];
             newest(&list).map(|(t, s)| (t, s.name))
         };
         let out = "https://x/login";
@@ -376,6 +380,21 @@ mod tests {
             Ok(("v1.0.8".into(), "GitHub"))
         );
         assert!(find(out, out).is_err());
+    }
+
+    /// Com os outros lugares fora do ar, a versao vem da outra conta do GitHub.
+    /// Usa a internet: `cargo test -- --ignored outra_conta`.
+    #[test]
+    #[ignore]
+    fn baixa_da_outra_conta_do_github() {
+        let list = [
+            gitlab("http://127.0.0.1:9"),
+            github("https://github.com", "DaviSantosdonato"),
+        ];
+        let (tag, from) = newest(&list).unwrap();
+        assert!(from.before.contains("/DaviSantosdonato/"));
+        let body = fetch(from, &tag, &asset()).unwrap().unwrap();
+        assert!(body.len() > 1_000_000);
     }
 
     #[test]

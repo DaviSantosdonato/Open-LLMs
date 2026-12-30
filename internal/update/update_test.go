@@ -128,15 +128,16 @@ func TestGitHubTambemVale(t *testing.T) {
 	mux.HandleFunc("/g/h/releases/download/v9.9.10/"+Asset(), func(w http.ResponseWriter, r *http.Request) { w.Write(bin) })
 	hub := httptest.NewServer(mux)
 	defer hub.Close()
-	oldRepo := GitHubRepo
-	defer func() { GitHubRepo = oldRepo }()
+	oldRepos := GitHubRepos
+	defer func() { GitHubRepos = oldRepos }()
 
 	for _, c := range []struct{ lab, want string }{{"v9.9.9", "v9.9.10"}, {"v9.9.11", "v9.9.11"}, {"", "v9.9.10"}} {
 		fakeGitLab(t, c.lab, []byte("do gitlab"), true)
 		if c.lab == "" {
 			Repo = "r/fora-do-ar"
 		}
-		GitHubBase, GitHubRepo = hub.URL, "g/h"
+		// a primeira conta esta fora do ar: vale a segunda
+		GitHubBase, GitHubRepos = hub.URL, []string{"suspensa/h", "g/h"}
 		tag, err := Latest()
 		if err != nil || tag != c.want {
 			t.Fatalf("GitLab em %q: Latest = %q, %v", c.lab, tag, err)
