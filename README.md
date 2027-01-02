@@ -15,7 +15,7 @@ O Open-LLMs baixa modelos de IA e roda no seu computador. Cinco pontos fazem a d
 - **Motor próprio.** Escrito do zero em Go e assembly, sem copiar o llama.cpp. Roda 14 das 16 IAs da lista: todos os Gemma 4 (12B, E4B e E2B), Qwen3, Llama, Phi-4 e os Nemotron da NVIDIA (incluindo a arquitetura híbrida Mamba + atenção do Nemotron 3 Nano). O Gemma 4 12B Q3 usa o [llama.cpp](https://github.com/ggml-org/llama.cpp), até o nosso motor ler a compressão Q3_K, e o Qwen3-VL 2B também, porque o nosso motor só lê texto.
 - **IAs que veem imagens.** Mande uma foto ou um print e pergunte sobre ele, no app de janela ou pela API (veja [Imagens](#imagens)).
 - **Conversor próprio.** Pega um modelo original do Hugging Face e converte para o Open-LLMs, sem ferramenta de fora. Assim dá para usar IAs que não estão na lista.
-- **Sempre atualizado.** Você instala uma vez. Cada mudança no código vira uma versão nova, e o app se atualiza sozinho ao abrir.
+- **Sempre atualizado.** Você instala uma vez. Quando sai uma versão nova, o app se atualiza sozinho.
 
 ## A interface
 
@@ -63,13 +63,13 @@ O Open-LLMs lembra a última IA usada. Enquanto uma IA está carregada pelo llam
 
 ## O app de janela
 
-Além da interface no terminal, o Open-LLMs tem um app de janela para Windows, Mac e Linux. O instalador (logo abaixo, em [Instalar](#instalar)) já põe o app no Menu Iniciar e na área de trabalho do Windows e no menu de aplicativos do Linux. Pelo terminal, abra com:
+Além da interface no terminal, o Open-LLMs tem um app de janela para Windows e Linux (no Mac, por enquanto, só [compilando](#compilar)). O instalador (logo abaixo, em [Instalar](#instalar)) já põe o app no Menu Iniciar e na área de trabalho do Windows e no menu de aplicativos do Linux. Pelo terminal, abra com:
 
 ```bash
 open-llms app
 ```
 
-Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em toda versão para Windows, Linux e Mac (chip Apple e Intel). O app liga o motor do Open-LLMs sozinho e desliga junto quando você fecha a janela; as IAs são as mesmas do terminal, na mesma pasta.
+Na primeira vez ele baixa o app (uma vez só, e confere o arquivo). O app sai em toda versão para Windows e Linux, de 64 bits. O app liga o motor do Open-LLMs sozinho e desliga junto quando você fecha a janela; as IAs são as mesmas do terminal, na mesma pasta.
 
 <div align="center"><img src="docs/img/5-app-inicio.png" width="820" alt="Tela inicial do app do Open-LLMs"></div>
 
@@ -89,7 +89,7 @@ O que dá para fazer nele:
 - **Servidores MCP.** Ligue ferramentas de outros programas, rodando neste PC (ex.: `npx -y @modelcontextprotocol/server-filesystem C:/Projetos`) ou por um endereço na internet, em Configurações → Servidores MCP. Servidores na internet que pedem login com a sua conta mostram **Entrar com a sua conta**: o login abre no navegador, o app guarda neste PC o acesso que o servidor devolve e renova sozinho quando vence (dá para sair em **Sair da conta**). Servidores que usam uma chave fixa recebem a chave nos cabeçalhos. Funciona o formato http atual e o antigo (por eventos, endereços terminados em `/sse`). O agente vê as ferramentas e usa com a sua aprovação.
 - **Skills.** Instruções prontas para certas tarefas: uma pasta com um `SKILL.md` (nome, descrição e os passos). O agente lê a skill certa quando a tarefa pede, ou você escreve `/nome-da-skill` no começo da mensagem. Valem as suas (Configurações → Skills) e as da pasta `.open-llms/skills` de cada projeto.
 - **Plugins.** Pacotes que juntam skills e servidores MCP, instalados de um repositório Git ou de uma pasta (Configurações → Plugins). Formato logo abaixo.
-- **Atualiza sozinho.** Cada mudança no código vira uma versão nova; o app confere ao abrir e a cada minuto, baixa e confere o SHA256. Se a versão nova chega logo ao abrir, antes de você mexer, ele já reabre nela; se chega com o app em uso, aparece **Reiniciar para atualizar** (e ela vale na próxima vez que abrir). Dá para desligar em Configurações → Sobre e licenças.
+- **Atualiza sozinho.** O app procura versões novas ao abrir e a cada minuto, baixa e confere o SHA256. Se a versão nova chega logo ao abrir, antes de você mexer, ele já reabre nela; se chega com o app em uso, aparece **Reiniciar para atualizar** (e ela vale na próxima vez que abrir). Dá para desligar em Configurações → Sobre e licenças.
 
 <div align="center"><img src="docs/img/6-app-agente.png" width="820" alt="O agente contando as linhas de um arquivo com um comando"></div>
 
